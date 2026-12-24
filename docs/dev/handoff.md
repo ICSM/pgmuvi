@@ -4,7 +4,10 @@ Read the Pitfalls at the start of every session. Update Active work when you sta
 
 ## Active work
 
-_None at the moment._
+### J4 Laplace approximation — branch `j4/laplace`, draft PR (claimed 2026-12-24)
+- Done: item claimed; no code yet.
+- Next step: write `pgmuvi/inference/laplace.py: laplace_approximation(model, likelihood, x, y) -> (cov_raw, log_evidence)` with delta-method period errors and its tests, as a pure function (Hessian in raw parameters, `docs/dev/reports/science_features.md`).
+- Do not redo: wiring into `FitResult`/`compare_models` belongs to 4.7, not here; nothing goes into `pgmuvi/lightcurve.py`.
 
 ## Pitfalls
 
