@@ -5,6 +5,7 @@ Entries are added by the PR that makes the change; roadmap item numbers refer to
 ## Unreleased
 
 ### Added
+- `pgmuvi.inference`: `laplace_approximation(model, likelihood, x, y)` returns the covariance of the raw hyperparameters and the Laplace evidence of a fitted exact GP, and `laplace_period_errors` turns the covariance into 1-sigma errors on the periods. Not yet called by `Lightcurve` (J4).
 - `rng=` on `MultibandLSWithSignificance.false_alarm_probability` and `fap_rng=` on `Lightcurve.fit_LS` make bootstrap and phase-scramble FAPs reproducible, including with `n_jobs>1`; one child generator is spawned per Monte Carlo sample. `numpy>=1.25` is now required (`Generator.spawn`). Without `rng` they draw from the global `np.random` state as before (1.3).
 
 ### Changed

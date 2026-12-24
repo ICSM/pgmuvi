@@ -19,6 +19,7 @@ Subpackages
     pgmuvi.constraints
     pgmuvi.kernels
     pgmuvi.initialization
+    pgmuvi.inference
     pgmuvi.synthetic
     pgmuvi.preprocess
     pgmuvi.multiband_ls_significance

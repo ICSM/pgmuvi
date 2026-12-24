@@ -5,12 +5,14 @@ Read the Pitfalls at the start of every session. Update Active work when you sta
 ## Active work
 
 ### J4 Laplace approximation — branch `j4/laplace`, draft PR (claimed 2026-12-24)
-- Done: item claimed; no code yet.
-- Next step: write `pgmuvi/inference/laplace.py: laplace_approximation(model, likelihood, x, y) -> (cov_raw, log_evidence)` with delta-method period errors and its tests, as a pure function (Hessian in raw parameters, `docs/dev/reports/science_features.md`).
-- Do not redo: wiring into `FitResult`/`compare_models` belongs to 4.7, not here; nothing goes into `pgmuvi/lightcurve.py`.
+- Done: `pgmuvi/inference/laplace.py` (`laplace_approximation`, `laplace_period_errors`), `tests/test_laplace.py`, API page, changelog, roadmap tick.
+- Next step: review of the draft PR. Wiring into `FitResult`/`compare_models` is 4.7; it needs a better-converged fit first, because 300 AdamW iterations on Betelgeuse stop where the Hessian is indefinite.
+- Do not redo: KISS-GP models are refused on purpose (GPyTorch's second derivatives of them are silently wrong); `trace_mode` in `_log_joint` and `tie_weights=False` in `_as_function` are both load-bearing, see the comments there.
 
 ## Pitfalls
 
+- 2026-12-24 — GPyTorch's default RBF/Matern code path and its KISS-GP operators have hand-written backward passes: first derivatives are right, second derivatives are silently wrong. Use `gpytorch.settings.trace_mode(True)` for RBF/Matern, and check any new Hessian against finite differences.
+- 2026-12-24 — Several fits run at once oversubscribe the CPU and slow down by 10x or more; run them one at a time or set `OMP_NUM_THREADS`.
 - 2026-11-25 — `pull_request` workflows do not start while a PR conflicts with its base, and a PR chained on another branch loses its base when that branch merges. Retarget to `main` and rebase before expecting CI; no run on a push is the symptom.
 - 2026-11-25 — Applying an exported patch with `git am` strips the `[1.2]`-style subject prefix; use `git am --keep-non-patch`.
 - 2026-11-25 — GraphQL-backed `gh` commands (`gh pr checks`, `gh project ...`) fail from Claude Code cloud sessions. Read checks with `gh api repos/ICSM/pgmuvi/commits/<sha>/check-runs`; board edits are done from a terminal.
