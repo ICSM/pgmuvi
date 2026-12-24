@@ -65,7 +65,7 @@ Completed items end with `✓ done YYYY-MM-DD`; a PR that completes an item edit
 - J1 = 1.1 hygiene & pins (shared with the reorganisation track; lands first).
 - J2 = 1.5 transform/uncertainty fixes and 1.6 physical-λ means (shared; a real-data fit on `main` exercises exactly these bugs).
 - J3 = 1.11 cherry-pick #151.
-- J4 Laplace approximation as a pure function, `inference/laplace.py: laplace_approximation(model, likelihood, x, y) -> (cov_raw, log_evidence)`, with delta-method errors on periods: the computational half of 4.7, pulled forward so the paper can say "uncertainties from the Laplace approximation". Wiring into `FitResult`/`compare_models` stays in 4.7.
+- J4 Laplace approximation as a pure function, `inference/laplace.py: laplace_approximation(model, likelihood, x, y) -> (cov_raw, log_evidence)`, with delta-method errors on periods: the computational half of 4.7, pulled forward so the paper can say "uncertainties from the Laplace approximation". Wiring into `FitResult`/`compare_models` stays in 4.7. ✓ done 2026-12-24
 - J5 = 3.12 CIT 6 dataset + real-data notebook on the *current* public API (blocked on DEC-17), plus an honest MCMC status page replacing pr108's deletion.
 - J6 Resubmit; tag the JOSS release (DEC-21).
 

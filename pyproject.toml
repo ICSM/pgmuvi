@@ -52,7 +52,7 @@ Homepage = "https://github.com/icsm/pgmuvi"
 "Bug Tracker" = "https://github.com/icsm/pgmuvi/issues"
 
 [tool.setuptools]
-packages = ["pgmuvi", "pgmuvi.preprocess", "pgmuvi.datasets"]
+packages = ["pgmuvi", "pgmuvi.preprocess", "pgmuvi.inference", "pgmuvi.datasets"]
 include-package-data = false
 
 [tool.setuptools.package-data]
