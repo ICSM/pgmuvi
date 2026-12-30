@@ -73,7 +73,11 @@ class TestLightCurve(unittest.TestCase):
 
     def test_yerr_setter_with_transform(self):
         self.lightcurve.ytransform = MinMax()
-        self.test_yerr_transformed = self.lightcurve.ytransform.transform(self.test_ydata)
+        self.lightcurve.ytransform.transform(self.test_ydata)
+        # Uncertainties are divided by the range and never shifted
+        self.test_yerr_transformed = self.test_ydata / (
+            self.test_ydata.max() - self.test_ydata.min()
+        )
 
         self.lightcurve.yerr = self.test_ydata
         self.assertTrue(torch.equal(self.lightcurve._yerr_raw, self.test_ydata))

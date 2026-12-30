@@ -30,7 +30,17 @@ from .gps import (
 )
 import matplotlib.pyplot as plt
 from .trainers import train
-from .initialization import _to_numpy
+from .initialization import _to_numpy, seed_wavelength_frequency
+from .transforms import (
+    inverse_values,
+    inverse_y_parameter,
+    prediction_in_data_units,
+    resolve_transform_kwargs,
+    resolve_transform_name,
+    transform_uncertainty,
+    transform_variance,
+    transform_y_parameter,
+)
 from gpytorch.constraints import Interval, GreaterThan, LessThan, Positive  # noqa: F401
 from .constraints import get_constraint_set
 from gpytorch.priors import LogNormalPrior, NormalPrior, UniformPrior  # noqa: F401
@@ -287,9 +297,9 @@ class ZScore(Transformer):
             only the standard deviation needs to be applied.
         """
         if recalc or not hasattr(self, "mean"):
-            mean = torch.mean(data, dim=dim, keepdim=True)[0]
+            mean = torch.mean(data, dim=dim, keepdim=True)
             self.register_buffer("mean", mean)
-            sd = torch.std(data, dim=dim, keepdim=True)[0]
+            sd = torch.std(data, dim=dim, keepdim=True)
             self.register_buffer("sd", sd)
             shift = True  # if we're recalculating, we need to shift
         if apply_to is not None:
@@ -844,6 +854,7 @@ class InputHelpers:
         y = _to_float_tensor(clean[ycol])
         yerr = _to_float_tensor(clean[yerrcol]) if yerrcol else None
 
+        kwargs = resolve_transform_kwargs(kwargs)
         return cls(xdata=x, ydata=y, yerr=yerr, **kwargs)
 
 
@@ -1873,18 +1884,18 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         transform_dic = {
             "minmax": MinMax,
             "zscore": ZScore,
-            "robust_score": RobustZScore,
+            "robust_zscore": RobustZScore,
         }
 
         if xtransform is None or isinstance(xtransform, Transformer):
             self.xtransform = xtransform
         else:
-            self.xtransform = transform_dic[xtransform]()
+            self.xtransform = transform_dic[resolve_transform_name(xtransform)]()
 
         if ytransform is None or isinstance(ytransform, Transformer):
             self.ytransform = ytransform
         else:
-            self.ytransform = transform_dic[ytransform]()
+            self.ytransform = transform_dic[resolve_transform_name(ytransform)]()
 
         # Convert time units and coerce to tensors before non-finite filtering.
         xdata = _convert_time_to_days(xdata, time_units)
@@ -2374,6 +2385,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                         col_data[_valid_np].astype(str), dtype=np.str_
                     )
 
+        kwargs = resolve_transform_kwargs(kwargs)
         return cls(x, y, yerr, **kwargs)
 
     @property
@@ -2476,11 +2488,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             raise ValueError(errmsg)
         # then, store the raw data internally
         self.register_buffer("_yerr_raw", values)
-        # now apply the same transformation that was applied to the ydata
-        if self.ytransform is None:
-            self.register_buffer("_yerr_transformed", values)
-        elif isinstance(self.ytransform, Transformer):
-            self.register_buffer("_yerr_transformed", self.ytransform.transform(values))
+        # now apply the scale (never the shift) of the ydata transformation
+        self.register_buffer(
+            "_yerr_transformed", transform_uncertainty(values, self.ytransform)
+        )
 
     def _ensure_tensor(self, values):
         # Ensures that the input data has type torch.Tensor
@@ -2763,8 +2774,8 @@ class Lightcurve(InputHelpers, gpytorch.Module):
     def transform_y(self, values):
         if self.ytransform is None:
             return values
-        elif isinstance(self.xtransform, Transformer):
-            return self.xtransform.transform(values)
+        elif isinstance(self.ytransform, Transformer):
+            return self.ytransform.transform(values)
 
     def set_likelihood(self, likelihood=None, variance=False, **kwargs):
         """Set the likelihood function for the model
@@ -2818,16 +2829,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             to produce noise *variances* before being passed to the likelihood.
 
             If ``True``, the stored uncertainties are assumed to already be
-            variances and are passed through unchanged as the noise tensor.
+            variances. They are not squared; with a ``ytransform`` they are
+            divided by the square of its scale.
         """
 
         # Prepare the noise tensor: gpytorch likelihoods expect variances.
         # By default (variance=False) we square the stored errors; if the
-        # caller has already supplied variances, we use them as-is.
+        # caller has already supplied variances, we only convert their units.
         _has_noise = hasattr(self, "_yerr_transformed")
         if _has_noise:
             noise = (
-                self._yerr_transformed
+                transform_variance(self._yerr_raw, self.ytransform)
                 if variance
                 else self._yerr_transformed ** 2
             )
@@ -3225,8 +3237,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                     if self.ytransform is not None:
                         if debug:
                             print(constraint[key])
-                        if isinstance(constraint[key], Positive) and (
-                            isinstance(self.ytransform, ZScore | RobustZScore)
+                        if (
+                            "noise" not in key  # a variance: zero stays zero
+                            and isinstance(constraint[key], Positive)
+                            and isinstance(self.ytransform, ZScore | RobustZScore)
                         ):
                             # convert constraint to an interval with minimum equal to
                             # what zero is in the untransformed space
@@ -3242,8 +3256,8 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                         ]:
                             # we need to transform the lower bound
                             constraint[key].lower_bound = torch.tensor(
-                                self.ytransform.transform(
-                                    constraint[key].lower_bound
+                                transform_y_parameter(
+                                    key, constraint[key].lower_bound, self.ytransform
                                 ).item()
                             )
                             if debug:
@@ -3255,8 +3269,8 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                         ]:
                             # we need to transform the upper bound
                             constraint[key].upper_bound = torch.tensor(
-                                self.ytransform.transform(
-                                    constraint[key].upper_bound
+                                transform_y_parameter(
+                                    key, constraint[key].upper_bound, self.ytransform
                                 ).item()
                             )
                             if debug:
@@ -4152,55 +4166,23 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 if self.xtransform is not None:
                     if debug:
                         print(f"Applying x-transform to {key}")
-                    # Check if the parameter is 2D (for multi-dimensional data)
-                    if hypers[key].dim() == 2:
-                        # For 2D hyperparameters (num_mixtures, ard_num_dims),
-                        # the transform should be applied considering each
-                        # dimension's range. Since transform was fit on
-                        # (n_samples, 2) data, we need to handle this
-                        # carefully
-                        _num_mixtures, ard_num_dims = hypers[key].shape
-                        transformed = torch.zeros_like(hypers[key])
-
-                        # For each dimension of the 2D parameter
-                        for dim in range(ard_num_dims):
-                            # Get the range for this dimension from the
-                            # fitted transformer
-                            if (
-                                hasattr(self.xtransform, "range")
-                                and self.xtransform.range.shape[0] > dim
-                            ):
-                                # Apply dimension-specific scaling to the
-                                # Fourier space parameters
-                                # Formula: f_transformed = 1 / ((1 / f_raw)
-                                # / range)
-                                # This accounts for the data transformation
-                                # applied to each dimension
-                                # The 1/x transformations handle the Fourier
-                                # space representation
-                                dim_values = hypers[key][:, dim]
-                                # Transform back to real space, apply
-                                # scaling, then back to Fourier
-                                transformed[:, dim] = 1 / (
-                                    (1 / dim_values) / self.xtransform.range[0, dim]
-                                )
-                            else:
-                                # Fallback: just copy the values
-                                transformed[:, dim] = hypers[key][:, dim]
-                        hypers[key] = transformed
-                    else:
-                        # 1D case - original behavior
-                        hypers[key] = 1 / self.xtransform.transform(
-                            1 / hypers[key], shift=False
-                        )
+                    # For 2D data the last axis of the parameter is
+                    # (time, wavelength), so each column is scaled by its own
+                    # range, sd or MAD through broadcasting.
+                    hypers[key] = 1 / self.xtransform.transform(
+                        1 / hypers[key], shift=False
+                    )
             elif any(p in key for p in pars_to_transform["y"]):
                 # now apply the y transform
                 # the mean function and noise are not defined in fourier
                 # space, so we can just apply the transform directly
+                # (the noise is a variance, so only the squared scale applies)
                 if self.ytransform is not None:
                     if debug:
                         print(f"Applying y-transform to {key}")
-                    hypers[key] = self.ytransform.transform(hypers[key])
+                    hypers[key] = transform_y_parameter(
+                        key, hypers[key], self.ytransform
+                    )
         if debug:
             print("hypers after transform:")
             print(hypers)
@@ -5308,7 +5290,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         Returns
         -------
         Lightcurve
-            New instance containing only wavelengths that pass sampling checks
+            New instance containing only wavelengths that pass sampling checks.
+            The child shares the transform instances of the original, so
+            ``.to()`` or ``.float()`` on the child also converts them.
 
         Raises
         ------
@@ -5341,7 +5325,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             xdata[keep_mask].clone(),
             self._ydata_raw[keep_mask].clone(),
             self._yerr_raw[keep_mask].clone() if hasattr(self, "_yerr_raw") else None,
-            band=new_band
+            xtransform=self.xtransform,
+            ytransform=self.ytransform,
+            name=self.name,
+            band=new_band,
         )
 
     def _get_best_sampled_band_lc(self) -> "Lightcurve":
@@ -5373,6 +5360,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             if hasattr(self, "_yerr_raw") and self._yerr_raw is not None
             else None
         )
+        # No transforms: one fitted on 2D (time, wavelength) data cannot apply here
         return Lightcurve(t, y, yerr=yerr)
 
     def _get_variability_arrays(self):
@@ -5506,7 +5494,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         Returns
         -------
         lightcurve : Lightcurve
-            New instance containing only wavelengths that pass variability tests
+            New instance containing only wavelengths that pass variability tests.
+            The child shares the transform instances of the original, so
+            ``.to()`` or ``.float()`` on the child also converts them.
         None
             If no bands pass variability tests
 
@@ -5544,7 +5534,15 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         else:
             new_yerr = None
 
-        return Lightcurve(new_x, new_y, yerr=new_yerr)
+        return Lightcurve(
+            new_x,
+            new_y,
+            yerr=new_yerr,
+            xtransform=self.xtransform,
+            ytransform=self.ytransform,
+            name=self.name,
+            band=self.band[keep_mask] if self.band is not None else None,
+        )
 
     def auto_select_model(self, verbose=True):
         """Automatically select the best model type based on data characteristics.
@@ -6248,32 +6246,22 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             # frequency (1/wavelength_span) may fall below the
             # temporal-based lower bound, causing a RuntimeError.
             # Clamp to the constraint bounds only when xtransform is None
-            # (i.e. raw and transformed spaces are identical).  When an
-            # xtransform is active, _init_freqs_2d is still in raw units
-            # but the constraint bounds are in transformed space; clamping
-            # in the wrong space could create new out-of-bounds values
-            # after set_hypers() applies the transform, so we skip
-            # clamping and let set_hypers() handle the transform instead.
+            # (i.e. raw and transformed spaces are identical); the bounds are
+            # in transformed space.
+            _constraint = self.model.covar_module.raw_mixture_means_constraint
             if self.xtransform is None:
-                _mixture_means_constraint = getattr(
-                    self.model.covar_module,
-                    "raw_mixture_means_constraint",
-                    None,
+                _init_freqs_2d = _init_freqs_2d.clamp(
+                    min=float(_constraint.lower_bound),
+                    max=float(_constraint.upper_bound),
                 )
-                if _mixture_means_constraint is not None and hasattr(
-                    _mixture_means_constraint, "lower_bound"
-                ):
-                    _clamp_lower = float(
-                        _mixture_means_constraint.lower_bound
-                    )
-                    _clamp_upper = (
-                        float(_mixture_means_constraint.upper_bound)
-                        if hasattr(_mixture_means_constraint, "upper_bound")
-                        else float("inf")
-                    )
-                    _init_freqs_2d = _init_freqs_2d.clamp(
-                        min=_clamp_lower, max=_clamp_upper
-                    )
+            else:
+                # The wavelength column is a placeholder: keep it off the
+                # bounds, where it would have no gradient. Without a transform
+                # the seed is left as it was until the bounds are per column
+                # (roadmap 1.7).
+                _init_freqs_2d = seed_wavelength_frequency(
+                    _init_freqs_2d, _constraint, self.xtransform
+                )
             _hypers_to_set["covar_module.mixture_means"] = _init_freqs_2d
         if guess is not None:
             _hypers_to_set.update(guess)
@@ -9533,7 +9521,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                     and transform
                     and self.ytransform is not None
                 ):
-                    d = self.ytransform.inverse(tmp.data)
+                    d = inverse_y_parameter(pn, tmp.data, self.ytransform)
                 else:
                     d = tmp.data
                 pars[pn] = d
@@ -9551,7 +9539,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                     and transform
                     and self.ytransform is not None
                 ):
-                    d = self.ytransform.inverse(param.data)
+                    d = inverse_y_parameter(param_name, param.data, self.ytransform)
                 else:
                     d = param.data
                 pars[param_name] = d
@@ -10187,12 +10175,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
 
         # transforming the x_fine_raw data to the space that the GP was
         # trained in (so it can predict)
-        if self.xtransform is None:
-            self.x_fine_transformed = x_fine_raw
-        elif isinstance(self.xtransform, Transformer):
-            self.x_fine_transformed = self.xtransform.transform(
-                x_fine_raw.to(self.xtransform.min.device)
-            )
+        self.x_fine_transformed = self.transform_x(x_fine_raw.to(x_raw.device))
 
         self.expanded_test_x = self.x_fine_transformed.unsqueeze(0).repeat(
             self.num_samples, 1, 1
@@ -10204,7 +10187,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 # Plot predictive samples as colored lines
                 ax.plot(
                     x_fine_raw.cpu().numpy(),
-                    output[i].sample().cpu().numpy(),
+                    inverse_values(output[i].sample(), self.ytransform).cpu().numpy(),
                     "b",
                     alpha=0.2,
                 )
@@ -10355,12 +10338,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
     ):
         # transforming the x_fine_raw data to the space that the GP was
         # trained in (so it can predict)
-        if self.xtransform is None:
-            x_fine_transformed = x_fine_raw
-        elif isinstance(self.xtransform, Transformer):
-            x_fine_transformed = self.xtransform.transform(
-                x_fine_raw.to(self.xtransform.min.device)
-            )
+        x_fine_transformed = self.transform_x(x_fine_raw.to(self.xdata.device))
 
         # Make predictions
         observed_pred = self.likelihood(self.model(x_fine_transformed))
@@ -10368,13 +10346,13 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         # Initialize plot
         f, ax = plt.subplots(1, 1, figsize=(8, 6))
 
-        # Get upper and lower confidence bounds
-        lower, upper = observed_pred.confidence_region()
+        # Get the mean and the confidence bounds in the units of the data
+        mean, lower, upper = prediction_in_data_units(observed_pred, self.ytransform)
 
         # Plot predictive GP mean as blue line
         ax.plot(
             x_fine_raw.cpu().numpy(),
-            observed_pred.mean.cpu().numpy(),
+            mean.cpu().numpy(),
             "b",
             label="Mean",
         )
@@ -10422,27 +10400,25 @@ class Lightcurve(InputHelpers, gpytorch.Module):
     def _plot_2d(
         self, x_fine_raw, ylim=None, yscale="auto", show=False, save=True, **kwargs
     ):
-        if self.xtransform is None:
-            x_fine_transformed = x_fine_raw
-        elif isinstance(self.xtransform, Transformer):
-            x_fine_transformed = self.xtransform.transform(
-                x_fine_raw.to(self.xtransform.min.device),
-                apply_to=(0, 0),
-            )
+        x_fine = x_fine_raw.to(self.xdata.device)
         unique_values_axis2 = torch.unique(self.xdata[:, 1])
         figs = []
         for val in unique_values_axis2:
             fig = plt.figure()
             ax = fig.add_subplot(111)
 
-            vals = torch.ones_like(x_fine_transformed) * val
-            x_fine_tmp = torch.cat((x_fine_transformed[:, None], vals[:, None]), dim=1)
+            # Transform time and wavelength together, as for the training data
+            x_fine_tmp = self.transform_x(
+                torch.stack((x_fine, torch.ones_like(x_fine) * val), dim=1)
+            )
 
             observed_pred = self.likelihood(self.model(x_fine_tmp))
-            ax.plot(x_fine_raw.cpu().numpy(), observed_pred.mean.cpu().numpy(),
+            mean, lower, upper = prediction_in_data_units(
+                observed_pred, self.ytransform
+            )
+            ax.plot(x_fine_raw.cpu().numpy(), mean.cpu().numpy(),
                     "b", label = "Mean")
 
-            lower, upper = observed_pred.confidence_region()
             ax.fill_between(
                 x_fine_raw.cpu().numpy(),
                 lower.cpu().numpy(),
@@ -10573,13 +10549,12 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 self._eval()
                 with torch.no_grad():
                     observed_pred = self.likelihood(self.model(self._xdata_transformed))
-                    t["y_pred_mean_obs"] = [np.asarray(observed_pred.mean.cpu())]
-                    t["y_pred_lower_obs"] = [
-                        np.asarray(observed_pred.confidence_region()[0].cpu())
-                    ]
-                    t["y_pred_upper_obs"] = [
-                        np.asarray(observed_pred.confidence_region()[1].cpu())
-                    ]
+                    mean, lower, upper = prediction_in_data_units(
+                        observed_pred, self.ytransform
+                    )
+                    t["y_pred_mean_obs"] = [np.asarray(mean.cpu())]
+                    t["y_pred_lower_obs"] = [np.asarray(lower.cpu())]
+                    t["y_pred_upper_obs"] = [np.asarray(upper.cpu())]
 
                     if self.ndim == 1:
                         x_raw = self.xdata
@@ -10589,23 +10564,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
 
                     # creating array of 10000 test points across the range of the data
                     x_fine_raw = torch.linspace(x_raw.min(), x_raw.max(), 10000)
-                    if self.xtransform is None:
-                        x_fine_transformed = x_fine_raw
-                    elif isinstance(self.xtransform, Transformer):
-                        x_fine_transformed = self.xtransform.transform(
-                            x_fine_raw.to(self.xtransform.min.device)
-                        )
+                    x_fine_transformed = self.transform_x(x_fine_raw.to(x_raw.device))
 
                     # Make predictions
                     observed_pred = self.likelihood(self.model(x_fine_transformed))
                     t["x_fine"] = [np.asarray(x_fine_raw.cpu())]
-                    t["y_pred_mean"] = [np.asarray(observed_pred.mean.cpu())]
-                    t["y_pred_lower"] = [
-                        np.asarray(observed_pred.confidence_region()[0].cpu())
-                    ]
-                    t["y_pred_upper"] = [
-                        np.asarray(observed_pred.confidence_region()[1].cpu())
-                    ]
+                    mean, lower, upper = prediction_in_data_units(
+                        observed_pred, self.ytransform
+                    )
+                    t["y_pred_mean"] = [np.asarray(mean.cpu())]
+                    t["y_pred_lower"] = [np.asarray(lower.cpu())]
+                    t["y_pred_upper"] = [np.asarray(upper.cpu())]
             elif self.__FITTED_MCMC:
                 raise NotImplementedError("MCMC predictions not yet implemented")
                 # with torch.no_grad():
@@ -11294,4 +11263,5 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         )
         new_band = np.concatenate(final_band_parts, axis=0)
 
+        kwargs = resolve_transform_kwargs(kwargs)
         return cls(new_x, new_y, yerr=new_yerr, band=new_band, **kwargs)
