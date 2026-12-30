@@ -1,5 +1,7 @@
 """Wavelength means and the linear wavelength kernel use physical wavelength."""
 
+import warnings
+
 import gpytorch
 import pytest
 import torch
@@ -10,6 +12,7 @@ from pgmuvi.gps import (
     CustomQuadConstantMean,
     DustMean,
     PowerLawMean,
+    PowerLawMeanGPModel,
     WavelengthDependentGPModel,
 )
 from pgmuvi.lightcurve import Lightcurve, MinMax, RobustZScore, Transformer, ZScore
@@ -163,6 +166,76 @@ def test_model_instance_is_configured_for_the_light_curve():
     assert model.mean_module.wavelength_origin.item() == 0.5
 
 
+def hand_set(mean_class, origin=0.44, scale=4.06):
+    mean = mean_class()
+    mean.initialize(wavelength_origin=origin, wavelength_scale=scale)
+    return mean
+
+
+@pytest.mark.parametrize("call", ["set_model", "fit"])
+@pytest.mark.parametrize("xtransform", [None, "minmax"])
+@pytest.mark.parametrize("mean_class", [PowerLawMean, DustMean])
+def test_overwriting_the_wavelength_coordinate_warns(mean_class, xtransform, call):
+    lc = make_lc(xtransform)
+    mean = hand_set(mean_class)
+    model = "2DWavelengthDependent"
+    with pytest.warns(UserWarning, match="wavelength_origin") as record:
+        if call == "set_model":
+            lc.set_model(model, mean_module=mean)
+        else:
+            lc.fit(model=model, mean_module=mean, training_iter=2)
+    ours = [w for w in record if "wavelength_origin" in str(w.message)]
+    assert [w.filename for w in ours] == [__file__]
+    assert "were 0.44 and 4.06" in str(ours[0].message)
+    expected = (0.0, 1.0) if xtransform is None else (0.5, 1.7)
+    got = (mean.wavelength_origin.item(), mean.wavelength_scale.item())
+    assert got == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("xtransform", TRANSFORMS)
+@pytest.mark.parametrize("mean_module", ["power_law", "dust"])
+def test_no_warning_in_ordinary_use(mean_module, xtransform):
+    lc = make_lc(xtransform)
+    kwargs = {"mean_module": mean_module, "wavelength_scaling": "linear"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        lc.set_model("2DWavelengthDependent", **kwargs)
+        lc.fit(training_iter=2)
+        # the same instance again, also after a change of dtype
+        lc.set_model(lc.model)
+        lc.model.float()
+        lc.set_model(lc.model)
+
+
+def test_rebound_instance_is_configured_for_the_filtered_bands():
+    lc = make_lc("minmax")
+    x, y, yerr = lc.xdata, lc.ydata, lc.yerr
+    likelihood = gpytorch.likelihoods.GaussianLikelihood()
+    model = PowerLawMeanGPModel(
+        lc._xdata_transformed, lc._ydata_transformed, likelihood
+    )
+    lc.set_model(model)
+    assert model.mean_module.wavelength_origin.item() == 0.5
+
+    # Drop the bluest band, fit the transform again and discard the model
+    keep = x[:, 1] > 0.6
+    lc.xtransform = MinMax()
+    lc.xdata, lc.ydata, lc.yerr = x[keep], y[keep], yerr[keep]
+    lc.model = None
+    with pytest.warns(UserWarning, match="wavelength_origin") as record:
+        lc.fit(training_iter=1)
+    assert __file__ in [w.filename for w in record]
+    assert lc.model is model
+    mean = model.mean_module
+    assert mean.wavelength_origin.item() == pytest.approx(0.8)
+    assert mean.wavelength_scale.item() == pytest.approx(1.4)
+    lc.model.double()
+    set_mean(lc, POWER_LAW)
+    torch.testing.assert_close(
+        mean_in_data_units(lc, lc.xdata), power_law(lc.xdata[:, 1])
+    )
+
+
 def test_non_positive_wavelength():
     x = torch.tensor([[0.0, 0.0], [0.0, 1.0]])
     with pytest.raises(ValueError, match="positive physical wavelengths"):
@@ -219,6 +292,22 @@ def test_linear_scaling_variance_is_quadratic_in_physical_wavelength(xtransform)
     linear = lc.model.covar_module.kernels[1]
     factor = linear(x, later).to_dense().detach()
     torch.testing.assert_close(factor / factor[0, 0], torch.outer(BANDS, BANDS) / 0.25)
+
+
+@pytest.mark.parametrize("scaling", ["constant", "linear"])
+@pytest.mark.parametrize("xtransform", [None, "minmax"])
+def test_time_correlation_in_a_band_is_that_of_the_time_kernel(xtransform, scaling):
+    lc = make_lc(xtransform)
+    lc.set_model("2DWavelengthDependent", wavelength_scaling=scaling)
+    lc.model.double()
+    time = torch.tensor([58100.0, 58105.0, 58140.0], dtype=torch.float64)
+    x = torch.stack([time, torch.full_like(time, 1.2)], dim=1)
+    x = x if xtransform is None else lc.xtransform.transform(x)
+    prior = lc.model.covar_module(x).to_dense().detach()
+    time_kernel = lc.model.covar_module.kernels[0](x).to_dense().detach()
+    torch.testing.assert_close(
+        prior / prior[0, 0], time_kernel / time_kernel[0, 0], rtol=1e-6, atol=0.0
+    )
 
 
 def achromatic(**kwargs):

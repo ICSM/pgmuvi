@@ -4145,6 +4145,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             parameter, it will be ignored.
         **kwargs : dict, optional
             Any other keyword arguments to be passed to the initialize.
+
+        Notes
+        -----
+        Parameters of the mean function are given in data units, but with an
+        ``xtransform`` the ``bias`` of a linear or quadratic mean is the level at
+        the origin of the transformed ``x`` (the minimum for ``"minmax"``, the mean
+        for ``"zscore"``), not at ``x = 0``. The linear coefficient of the quadratic
+        mean is likewise the slope at that origin. Both depend on the
+        ``xtransform``; the slopes of a linear mean and the highest-order
+        coefficient of the quadratic mean do not. :meth:`get_parameters` returns
+        the values that were set, up to rounding.
         """
 
         if hypers is None:
@@ -9504,6 +9515,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             A dictionary of the parameters of the model, with the keys
             being the names of the parameters and the values being the values
             of the parameters.
+
+        Notes
+        -----
+        Parameters of the mean function are returned in data units, but with an
+        ``xtransform`` the ``bias`` of a linear or quadratic mean is the level at
+        the origin of the transformed ``x`` (the minimum for ``"minmax"``, the mean
+        for ``"zscore"``), not at ``x = 0``. The linear coefficient of the quadratic
+        mean is likewise the slope at that origin. Both depend on the
+        ``xtransform``; the slopes of a linear mean and the highest-order
+        coefficient of the quadratic mean do not. The values can be
+        passed back to :meth:`set_hypers`.
         """
         pars = {}
         pars_to_transform = {

@@ -8,6 +8,8 @@ variances its square. Hyperparameters of the mean follow the rule for their name
 with ``None``, which means "no transform".
 """
 
+import math
+import sys
 import warnings
 from typing import Any
 
@@ -229,7 +231,8 @@ def y_parameter_kind(name: str) -> str:
     str
         ``"variance"`` for a name containing ``"noise"``, ``"amplitude"``,
         ``"log_amplitude"``, ``"dimensionless"``, ``"slope"``, or ``"level"``
-        for every other name (``constant``, ``offset``, ``bias``).
+        for every other name (``constant``, ``offset``, ``bias``). A parameter of
+        a mean function that pgmuvi does not know is therefore treated as a level.
     """
     if "noise" in name:
         return "variance"
@@ -339,6 +342,21 @@ def inverse_y_parameter(
     return value + y_scale.log() if kind == "log_amplitude" else value * y_scale
 
 
+def _user_stacklevel() -> int:
+    """Return the ``stacklevel`` that attributes a warning to the user's code.
+
+    For a function that is reached from the user through a varying number of
+    pgmuvi functions: counts from the caller of this one to the first frame that
+    is not in pgmuvi.
+    """
+    level, frame = 1, sys._getframe(1)
+    while frame.f_back is not None and frame.f_globals.get(
+        "__name__", ""
+    ).startswith("pgmuvi."):
+        level, frame = level + 1, frame.f_back
+    return level
+
+
 def configure_wavelength_coordinate(
     model: torch.nn.Module, xtransform: Any, x: torch.Tensor
 ) -> None:
@@ -347,6 +365,10 @@ def configure_wavelength_coordinate(
     Sets the buffers ``wavelength_origin`` and ``wavelength_scale`` of every
     submodule that has them, such as :class:`pgmuvi.gps.PowerLawMean`. A model
     without such a submodule is left alone, whatever the transform.
+
+    A ``UserWarning`` is issued if a submodule already has values that are neither
+    the defaults (0 and 1) nor those of ``xtransform``: they were set by hand, or
+    by another light curve, and are overwritten.
 
     Parameters
     ----------
@@ -388,6 +410,25 @@ def configure_wavelength_coordinate(
                 f"{type(xtransform).__name__} is not affine in wavelength, but "
                 "this model needs physical wavelength. Use an affine xtransform."
             )
+    new = (origin.item(), scale.item())
+    replaced = None
     for module in modules:
+        old = (module.wavelength_origin.item(), module.wavelength_scale.item())
+        # The tolerance allows for a change of dtype between the two
+        same = math.isclose(old[0], new[0], rel_tol=1e-5) and math.isclose(
+            old[1], new[1], rel_tol=1e-5
+        )
+        if old != (0.0, 1.0) and not same:
+            replaced = (type(module).__name__, *old)
         module.wavelength_origin = origin.detach().clone()
         module.wavelength_scale = scale.detach().clone()
+    if replaced is not None:
+        warnings.warn(
+            "The wavelength_origin and wavelength_scale of {} were {:.6g} and "
+            "{:.6g}; they are now {:.6g} and {:.6g}, from the xtransform of the "
+            "light curve (0 and 1 without one). Give the Lightcurve physical "
+            "wavelengths and an xtransform instead of setting them by "
+            "hand.".format(*replaced, *new),
+            UserWarning,
+            stacklevel=_user_stacklevel(),
+        )

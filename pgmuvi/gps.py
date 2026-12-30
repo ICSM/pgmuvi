@@ -79,8 +79,10 @@ class PowerLawMean(_PhysicalWavelength, gpt.means.Mean):
     wavelength_origin, wavelength_scale : torch.Tensor
         Buffers with the affine map from the second input column to physical
         wavelength, ``λ = wavelength_scale * x[..., 1] + wavelength_origin``.
-        The defaults, 0 and 1, are for inputs in physical units; ``Lightcurve``
-        sets them from its ``xtransform``.
+        The defaults, 0 and 1, are for inputs in physical units. A
+        ``Lightcurve`` always sets them from its ``xtransform`` (0 and 1 without
+        one), so give it physical wavelengths and an ``xtransform`` instead of
+        setting them by hand.
 
     Raises
     ------
@@ -117,8 +119,11 @@ class PowerLawMean(_PhysicalWavelength, gpt.means.Mean):
         if (wavelength <= 0).any():
             raise ValueError(
                 "PowerLawMean needs positive physical wavelengths, but the "
-                f"smallest one is {wavelength.min().item():.4g}. If the inputs "
-                "are transformed, set wavelength_origin and wavelength_scale."
+                f"smallest one is {wavelength.min().item():.4g}. Give a "
+                "Lightcurve wavelengths in physical units, not normalised ones, "
+                "and an xtransform if they need scaling. Only a model used "
+                "without a Lightcurve takes its own wavelength_origin and "
+                "wavelength_scale."
             )
         return (
             self.offset.squeeze(-1)
@@ -165,7 +170,9 @@ class DustMean(_PhysicalWavelength, gpt.means.Mean):
         dust-extinction law.
     wavelength_origin, wavelength_scale : torch.Tensor
         Buffers with the affine map from the second input column to physical
-        wavelength, as in :class:`PowerLawMean`.
+        wavelength, as in :class:`PowerLawMean`. A ``Lightcurve`` always sets
+        them from its ``xtransform`` (0 and 1 without one), so give it physical
+        wavelengths and an ``xtransform`` instead of setting them by hand.
 
     Notes
     -----
@@ -1090,7 +1097,8 @@ def _build_wavelength_kernel(
         ``'constant'`` (default) gives every wavelength the same variance;
         ``'linear'`` replaces the ``ScaleKernel`` by a
         :class:`WavelengthLinearKernel`, so that the standard deviation is
-        proportional to physical wavelength.
+        proportional to physical wavelength. Ignored when
+        ``wavelength_kernel_type`` is a Kernel instance.
 
     Returns
     -------
@@ -1499,6 +1507,14 @@ class CustomLinearConstantMean(Mean):
     This is useful for modelling stars whose mean flux changes with wavelength but not
     time, as most stars do (because they are approximately blackbodies with a fixed
     temperature).
+
+    Notes
+    -----
+    The wavelength is that of the model input. In a ``Lightcurve`` with an
+    ``xtransform``, ``bias`` is therefore the level at the origin of the transformed
+    wavelength (the minimum for ``"minmax"``, the mean for ``"zscore"``), not at
+    ``λ = 0``, and depends on the ``xtransform``. ``wavelength_slope`` in data
+    units does not.
     """
 
     def __init__(self):
@@ -1522,6 +1538,14 @@ class CustomQuadConstantMean(Mean):
     This is useful for modelling stars whose mean flux changes with wavelength but not
     time, as most stars do (because they are approximately blackbodies with a fixed
     temperature).
+
+    Notes
+    -----
+    The wavelength is that of the model input. In a ``Lightcurve`` with an
+    ``xtransform``, ``bias`` and ``weights[0]`` are therefore the level and the slope
+    at the origin of the transformed wavelength (the minimum for ``"minmax"``, the
+    mean for ``"zscore"``), not at ``λ = 0``, and depend on the ``xtransform``.
+    ``weights[1]`` in data units does not.
     """
 
     def __init__(self):
