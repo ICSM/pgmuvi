@@ -4,7 +4,7 @@ Read the Pitfalls at the start of every session. Update Active work when you sta
 
 ## Active work
 
-- **1.5 transforms & uncertainties** — branch `1.5/transform-yerr`, draft PR claims the item (opened 2026-12-30). Done: nothing yet beyond the claim. Next step: scout the six sub-fixes (yerr scale-only through the y-transform; `transform_y` uses `xtransform`; `xtransform.min` crash for ZScore/RobustZScore in plotting; `filter_*`/band light curves drop transforms; plots never inverse-transform y; `"robust_score"` typo) against `origin/pr114-correct-transformed-errors-and-training-variance` (#209), then fix with tests and a Betelgeuse before/after. Do not redo: 1.6 (physical-λ means) is a separate PR after this one.
+- **1.5 transforms & uncertainties** — branch `1.5/transform-yerr`, draft PR #284. Done: all six sub-fixes, in `pgmuvi/transforms.py` plus delegation from `Lightcurve`; tests in `tests/test_transform_uncertainties.py`; Betelgeuse before/after for the PR description. Next step: review, then merge. Found, not fixed here: `to_table()` crashes for 2D fits and `plot()` for 1D fits without `yerr`, with or without transforms (1.12); the y shift is also applied to mean parameters that are not a level, such as slopes and exponents (1.6); the scalar mixture-means bound pins or rejects the wavelength column of `use_best_band_init` under `"minmax"`/`"robust_zscore"` (1.7). Do not redo: band extraction to 1D keeps no transforms on purpose (roadmap R12); 1.6 is a separate PR after this one.
 
 ## Pitfalls
 
