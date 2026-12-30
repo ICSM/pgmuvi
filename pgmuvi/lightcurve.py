@@ -6179,9 +6179,6 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                         strict=False,
                     )
                     self.model = _stored_instance
-                    configure_wavelength_coordinate(
-                        self.model, self.xtransform, self._xdata_transformed
-                    )
                     self._make_parameter_dict()
                 else:
                     # Approximate GP (e.g. SparseSpectralMixtureGPModel):
@@ -6210,6 +6207,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 variance=variance,
                 **kwargs,
             )
+        configure_wavelength_coordinate(
+            self.model, self.xtransform, self._xdata_transformed
+        )
 
         # Validate 2D setup if we have 2D data
         if self.ndim > 1:

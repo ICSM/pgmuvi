@@ -367,8 +367,10 @@ def configure_wavelength_coordinate(
     without such a submodule is left alone, whatever the transform.
 
     A ``UserWarning`` is issued if a submodule already has values that are neither
-    the defaults (0 and 1) nor those of ``xtransform``: they were set by hand, or
-    by another light curve, and are overwritten.
+    the defaults (0 and 1) nor those of ``xtransform``: they were set by hand,
+    loaded from a ``state_dict``, or set by another light curve, and are
+    overwritten. Default values are replaced without a warning, also when the
+    submodule is in use by a light curve without a transform.
 
     Parameters
     ----------
@@ -425,10 +427,11 @@ def configure_wavelength_coordinate(
     if replaced is not None:
         warnings.warn(
             "The wavelength_origin and wavelength_scale of {} were {:.6g} and "
-            "{:.6g}; they are now {:.6g} and {:.6g}, from the xtransform of the "
-            "light curve (0 and 1 without one). Give the Lightcurve physical "
-            "wavelengths and an xtransform instead of setting them by "
-            "hand.".format(*replaced, *new),
+            "{:.6g}; they are now {:.6g} and {:.6g}, taken from the xtransform of "
+            "this light curve (0 and 1 without one). If the instance is shared "
+            "with another light curve, that model now uses the new values too: "
+            "use a separate instance for each. Values set by hand or loaded from "
+            "a state_dict are replaced.".format(*replaced, *new),
             UserWarning,
             stacklevel=_user_stacklevel(),
         )

@@ -172,6 +172,36 @@ def hand_set(mean_class, origin=0.44, scale=4.06):
     return mean
 
 
+def coordinate_warnings(call):
+    """Run ``call`` and return its warnings about the wavelength coordinate.
+
+    Not ``pytest.warns``: it re-emits the unrelated warnings of a fit on exit, and
+    on Python 3.15 a NumPy DeprecationWarning then fails the test.
+    """
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        call()
+    ours = []
+    for item in record:
+        if "wavelength_origin" in str(item.message):
+            assert (item.category, item.filename) == (UserWarning, __file__)
+            ours.append(str(item.message))
+    return ours
+
+
+def coordinate(lc):
+    mean = lc.model.mean_module
+    return mean.wavelength_origin.item(), mean.wavelength_scale.item()
+
+
+def without_bluest_band(lc):
+    """The same data from 0.8 to 2.2, with a newly fitted min-max transform."""
+    keep = lc.xdata[:, 1] > 0.6
+    return Lightcurve(
+        lc.xdata[keep], lc.ydata[keep], yerr=lc.yerr[keep], xtransform="minmax"
+    )
+
+
 @pytest.mark.parametrize("call", ["set_model", "fit"])
 @pytest.mark.parametrize("xtransform", [None, "minmax"])
 @pytest.mark.parametrize("mean_class", [PowerLawMean, DustMean])
@@ -179,60 +209,116 @@ def test_overwriting_the_wavelength_coordinate_warns(mean_class, xtransform, cal
     lc = make_lc(xtransform)
     mean = hand_set(mean_class)
     model = "2DWavelengthDependent"
-    with pytest.warns(UserWarning, match="wavelength_origin") as record:
-        if call == "set_model":
-            lc.set_model(model, mean_module=mean)
-        else:
-            lc.fit(model=model, mean_module=mean, training_iter=2)
-    ours = [w for w in record if "wavelength_origin" in str(w.message)]
-    assert [w.filename for w in ours] == [__file__]
-    assert "were 0.44 and 4.06" in str(ours[0].message)
+    if call == "set_model":
+        messages = coordinate_warnings(lambda: lc.set_model(model, mean_module=mean))
+    else:
+        messages = coordinate_warnings(
+            lambda: lc.fit(model=model, mean_module=mean, training_iter=2)
+        )
+    assert len(messages) == 1
+    assert "were 0.44 and 4.06" in messages[0]
     expected = (0.0, 1.0) if xtransform is None else (0.5, 1.7)
-    got = (mean.wavelength_origin.item(), mean.wavelength_scale.item())
-    assert got == pytest.approx(expected)
+    assert coordinate(lc) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("source", ["state_dict", "by hand"])
+@pytest.mark.parametrize(
+    ("model", "values", "formula"),
+    [("2DPowerLawMean", POWER_LAW, power_law), ("2DDustMean", DUST, dust)],
+)
+def test_fit_corrects_the_coordinate_of_an_existing_model(
+    model, values, formula, source
+):
+    other = make_lc("minmax")
+    lc = without_bluest_band(other)
+    lc.set_model(model)
+    if source == "state_dict":
+        other.set_model(model)
+        # the noise has one entry per point, so only the mean is loaded
+        lc.model.mean_module.load_state_dict(other.model.mean_module.state_dict())
+    else:
+        lc.model.mean_module.initialize(wavelength_origin=0.5, wavelength_scale=1.7)
+    assert coordinate(lc) == pytest.approx((0.5, 1.7))
+    messages = coordinate_warnings(lambda: lc.fit(training_iter=1))
+    assert len(messages) == 1
+    assert coordinate(lc) == pytest.approx((0.8, 1.4))
+    lc.model.double()
+    set_mean(lc, values)
+    torch.testing.assert_close(
+        mean_in_data_units(lc, lc.xdata), formula(lc.xdata[:, 1])
+    )
 
 
 @pytest.mark.parametrize("xtransform", TRANSFORMS)
 @pytest.mark.parametrize("mean_module", ["power_law", "dust"])
 def test_no_warning_in_ordinary_use(mean_module, xtransform):
     lc = make_lc(xtransform)
+    model = "2DWavelengthDependent"
     kwargs = {"mean_module": mean_module, "wavelength_scaling": "linear"}
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        lc.set_model("2DWavelengthDependent", **kwargs)
+        warnings.simplefilter("error", UserWarning)
+        lc.set_model(model, **kwargs)
         lc.fit(training_iter=2)
+        lc.fit(training_iter=2)
+        lc.fit(model=model, training_iter=2, **kwargs)
         # the same instance again, also after a change of dtype
         lc.set_model(lc.model)
-        lc.model.float()
+        lc.float()
+        lc.fit(training_iter=2)
         lc.set_model(lc.model)
+        lc.double()
+        lc.fit(training_iter=2)
+        lc.set_model(model, **kwargs)
 
 
-def test_rebound_instance_is_configured_for_the_filtered_bands():
+@pytest.mark.parametrize("xtransform", TRANSFORMS)
+@pytest.mark.parametrize(
+    ("method", "args", "kwargs"),
+    [
+        ("select_bands", (["0.8", "1.2", "2.2"],), {}),
+        ("drop_bands", (["0.5"],), {}),
+        ("filter_variable_bands", (), {"fvar_min": 1e-3}),
+        ("filter_well_sampled_bands", (), {}),
+    ],
+)
+def test_no_warning_when_a_child_is_fitted(method, args, kwargs, xtransform):
+    x = make_x()
+    lc = Lightcurve(
+        x,
+        power_law(x[:, 1]) + torch.sin(x[:, 0] / 10),
+        yerr=torch.full((len(x),), 0.05, dtype=torch.float64),
+        xtransform=xtransform,
+        band=[str(wavelength) for wavelength in x[:, 1].tolist()],
+    )
+    lc.set_model("2DPowerLawMean")
+    lc.fit(training_iter=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the statistics of small bands
+        child = getattr(lc, method)(*args, **kwargs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        child.fit(model="2DPowerLawMean", training_iter=2)
+        lc.fit(training_iter=2)
+
+
+def test_fit_rebinds_a_discarded_instance_to_the_current_transform():
     lc = make_lc("minmax")
-    x, y, yerr = lc.xdata, lc.ydata, lc.yerr
     likelihood = gpytorch.likelihoods.GaussianLikelihood()
     model = PowerLawMeanGPModel(
         lc._xdata_transformed, lc._ydata_transformed, likelihood
     )
     lc.set_model(model)
-    assert model.mean_module.wavelength_origin.item() == 0.5
+    assert coordinate(lc) == pytest.approx((0.5, 1.7))
 
-    # Drop the bluest band, fit the transform again and discard the model
-    keep = x[:, 1] > 0.6
+    # Replace the data and the transform by hand, and discard the model
+    keep = lc.xdata[:, 1] > 0.6
+    x, y, yerr = lc.xdata[keep], lc.ydata[keep], lc.yerr[keep]
     lc.xtransform = MinMax()
-    lc.xdata, lc.ydata, lc.yerr = x[keep], y[keep], yerr[keep]
+    lc.xdata, lc.ydata, lc.yerr = x, y, yerr
     lc.model = None
-    # Not pytest.warns: it re-emits the unrelated warnings of the fit on exit,
-    # and on Python 3.15 a NumPy DeprecationWarning then fails the test.
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter("always")
-        lc.fit(training_iter=1)
-    ours = [w for w in record if "wavelength_origin" in str(w.message)]
-    assert [(w.category, w.filename) for w in ours] == [(UserWarning, __file__)]
+    assert len(coordinate_warnings(lambda: lc.fit(training_iter=1))) == 1
     assert lc.model is model
-    mean = model.mean_module
-    assert mean.wavelength_origin.item() == pytest.approx(0.8)
-    assert mean.wavelength_scale.item() == pytest.approx(1.4)
+    assert coordinate(lc) == pytest.approx((0.8, 1.4))
     lc.model.double()
     set_mean(lc, POWER_LAW)
     torch.testing.assert_close(

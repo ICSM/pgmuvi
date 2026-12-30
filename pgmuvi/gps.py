@@ -79,10 +79,14 @@ class PowerLawMean(_PhysicalWavelength, gpt.means.Mean):
     wavelength_origin, wavelength_scale : torch.Tensor
         Buffers with the affine map from the second input column to physical
         wavelength, ``λ = wavelength_scale * x[..., 1] + wavelength_origin``.
-        The defaults, 0 and 1, are for inputs in physical units. A
-        ``Lightcurve`` always sets them from its ``xtransform`` (0 and 1 without
-        one), so give it physical wavelengths and an ``xtransform`` instead of
-        setting them by hand.
+        The defaults, 0 and 1, are for inputs in physical units.
+        ``Lightcurve.set_model`` and ``Lightcurve.fit`` set them from the
+        ``xtransform`` of the light curve (0 and 1 without one), so give it
+        physical wavelengths and an ``xtransform`` instead of setting them by
+        hand. Use a separate instance for each light curve: a shared one takes
+        the values of the last. A warning is issued when other values are
+        overwritten, but not when they were 0 and 1, so sharing with a light
+        curve without a transform goes unnoticed.
 
     Raises
     ------
@@ -170,9 +174,10 @@ class DustMean(_PhysicalWavelength, gpt.means.Mean):
         dust-extinction law.
     wavelength_origin, wavelength_scale : torch.Tensor
         Buffers with the affine map from the second input column to physical
-        wavelength, as in :class:`PowerLawMean`. A ``Lightcurve`` always sets
-        them from its ``xtransform`` (0 and 1 without one), so give it physical
-        wavelengths and an ``xtransform`` instead of setting them by hand.
+        wavelength, as in :class:`PowerLawMean`: set by
+        ``Lightcurve.set_model`` and ``Lightcurve.fit``, not by hand. Use a
+        separate instance for each light curve; sharing one with a light curve
+        without a transform changes its values without a warning.
 
     Notes
     -----
