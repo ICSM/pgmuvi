@@ -91,7 +91,6 @@ Do not patch these ad hoc; implement the roadmap item instead, or reference it.
 
 | problem | roadmap item |
 |---|---|
-| `PowerLawMean`/`DustMean` evaluate λ^p on transformed wavelength | 1.6 |
 | one scalar bound applied to both ARD columns of 2D SM `mixture_means` | 1.7 |
 | float32 default loses MJD precision | 1.8 |
 | `register_constraint` after init silently changes values | 1.9 |
