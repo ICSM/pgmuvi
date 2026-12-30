@@ -282,7 +282,7 @@ def test_no_warning_in_ordinary_use(mean_module, xtransform):
     ],
 )
 def test_no_warning_when_a_child_is_fitted(method, args, kwargs, xtransform):
-    x = make_x()
+    x = make_x(160)  # enough points per band for the sampling check
     lc = Lightcurve(
         x,
         power_law(x[:, 1]) + torch.sin(x[:, 0] / 10),
