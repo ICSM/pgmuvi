@@ -80,6 +80,12 @@ The kernel structure is selected with
 
 For full parameter details see :meth:`~pgmuvi.lightcurve.Lightcurve.set_model`.
 
+The power-law and dust means, and ``wavelength_scaling='linear'`` of
+``'2DWavelengthDependent'``, are evaluated on physical wavelength whatever the
+``xtransform`` of the light curve, so their parameters refer to the wavelength unit
+of the data. The starting values suit wavelengths of order one, such as microns; for
+nanometres or ångströms pass starting values with ``guess=`` or change the unit.
+
 Number of Mixture Components
 -----------------------------
 

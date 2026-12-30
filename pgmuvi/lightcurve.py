@@ -32,6 +32,7 @@ import matplotlib.pyplot as plt
 from .trainers import train
 from .initialization import _to_numpy, seed_wavelength_frequency
 from .transforms import (
+    configure_wavelength_coordinate,
     inverse_values,
     inverse_y_parameter,
     prediction_in_data_units,
@@ -3028,6 +3029,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             )
         else:
             raise ValueError("Insert a valid model")
+        configure_wavelength_coordinate(
+            self.model, self.xtransform, self._xdata_transformed
+        )
 
         # now we've got a model set up, we're going to make some handy lookups
         # for the parameters and modules that we'll need to access later
@@ -4177,11 +4181,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 # the mean function and noise are not defined in fourier
                 # space, so we can just apply the transform directly
                 # (the noise is a variance, so only the squared scale applies)
-                if self.ytransform is not None:
+                # A slope of the mean also has units of 1/x.
+                if self.ytransform is not None or self.xtransform is not None:
                     if debug:
                         print(f"Applying y-transform to {key}")
+                    par = self._model_pars.get(key)
                     hypers[key] = transform_y_parameter(
-                        key, hypers[key], self.ytransform
+                        key,
+                        hypers[key],
+                        self.ytransform,
+                        xtransform=self.xtransform,
+                        shape=None if par is None else par["param"].shape,
                     )
         if debug:
             print("hypers after transform:")
@@ -6158,6 +6168,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                         strict=False,
                     )
                     self.model = _stored_instance
+                    configure_wavelength_coordinate(
+                        self.model, self.xtransform, self._xdata_transformed
+                    )
                     self._make_parameter_dict()
                 else:
                     # Approximate GP (e.g. SparseSpectralMixtureGPModel):
@@ -9519,9 +9532,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 elif (
                     any(p in pn for p in pars_to_transform["y"])
                     and transform
-                    and self.ytransform is not None
                 ):
-                    d = inverse_y_parameter(pn, tmp.data, self.ytransform)
+                    d = inverse_y_parameter(
+                        pn, tmp.data, self.ytransform, self.xtransform
+                    )
                 else:
                     d = tmp.data
                 pars[pn] = d
@@ -9537,9 +9551,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 elif (
                     any(p in param_name for p in pars_to_transform["y"])
                     and transform
-                    and self.ytransform is not None
                 ):
-                    d = inverse_y_parameter(param_name, param.data, self.ytransform)
+                    d = inverse_y_parameter(
+                        param_name, param.data, self.ytransform, self.xtransform
+                    )
                 else:
                     d = param.data
                 pars[param_name] = d
