@@ -185,9 +185,7 @@ def test_noise_hyperparameter_is_a_variance(transformer):
     lc.set_model("1D", num_mixtures=1)
     noise = torch.tensor([0.25], dtype=torch.float64)
     mean = torch.tensor(101.0, dtype=torch.float64)
-    lc.set_hypers(
-        {"likelihood.noise_covar.noise": noise, "mean_module.constant": mean}
-    )
+    lc.set_hypers({"likelihood.noise_covar.noise": noise, "mean_module.constant": mean})
     expected = 0.25 / expected_scale(transformer, lc.ydata) ** 2
     assert lc.likelihood.noise.item() == pytest.approx(expected, rel=1e-5)
     pars = lc.get_parameters()
@@ -213,9 +211,7 @@ def test_noise_constraint_is_scaled_and_stays_positive():
 def test_2d_frequencies_are_scaled_per_column(transformer):
     lc = make_2d(transformer)
     lc.set_model("2D", num_mixtures=1)
-    lc.set_hypers(
-        {"covar_module.mixture_means": torch.tensor([[1 / PERIOD, 0.5]])}
-    )
+    lc.set_hypers({"covar_module.mixture_means": torch.tensor([[1 / PERIOD, 0.5]])})
     got = lc.model.covar_module.mixture_means.detach().flatten()
     for col, freq in enumerate([1 / PERIOD, 0.5]):
         scale = expected_scale(transformer, lc.xdata[:, col])
@@ -368,7 +364,9 @@ def test_wavelength_seed_inside_the_bounds_is_left_alone(transformer):
     torch.testing.assert_close(out[:, 1], 6 * freqs[:, 1])
 
 
-def test_best_band_seed_without_a_transform_is_only_clamped(monkeypatch):
+def test_best_band_init_without_a_transform_does_not_use_the_wavelength_seed(
+    monkeypatch,
+):
     """Without an xtransform the seed stays as it was (per-column bounds: 1.7)."""
     calls = []
     monkeypatch.setattr(

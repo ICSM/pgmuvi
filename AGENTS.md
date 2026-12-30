@@ -91,7 +91,6 @@ Do not patch these ad hoc; implement the roadmap item instead, or reference it.
 
 | problem | roadmap item |
 |---|---|
-| `yerr` mean-shifted through the y-transform; plots never inverse-transform y | 1.5 |
 | `PowerLawMean`/`DustMean` evaluate λ^p on transformed wavelength | 1.6 |
 | one scalar bound applied to both ARD columns of 2D SM `mixture_means` | 1.7 |
 | float32 default loses MJD precision | 1.8 |
