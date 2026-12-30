@@ -28,7 +28,25 @@ from gpytorch.variational import VariationalStrategy
 _LOG_1_7 = math.log(1.7)
 
 
-class PowerLawMean(gpt.means.Mean):
+class _PhysicalWavelength:
+    """Mixin for modules that need the wavelength in physical units.
+
+    A model is built on transformed inputs, whose wavelength column can be zero or
+    negative. The two buffers hold the affine map back to physical wavelength,
+    ``wavelength_scale * x + wavelength_origin``; the defaults leave ``x``
+    unchanged. ``Lightcurve`` sets them from its ``xtransform`` with
+    :func:`pgmuvi.transforms.configure_wavelength_coordinate`.
+    """
+
+    def _register_wavelength_coordinate(self):
+        self.register_buffer("wavelength_origin", t.tensor(0.0))
+        self.register_buffer("wavelength_scale", t.tensor(1.0))
+
+    def _physical_wavelength(self, x):
+        return x * self.wavelength_scale + self.wavelength_origin
+
+
+class PowerLawMean(_PhysicalWavelength, gpt.means.Mean):
     """Mean function with power-law wavelength dependence for 2D GP models.
 
     Computes the mean flux as a power law in the second input dimension
@@ -58,6 +76,25 @@ class PowerLawMean(gpt.means.Mean):
         Power-law exponent for the wavelength dependence. Defaults to
         ``-2.0``, which gives a steep decline from optical to infrared
         (i.e., high optical amplitude).
+    wavelength_origin, wavelength_scale : torch.Tensor
+        Buffers with the affine map from the second input column to physical
+        wavelength, ``λ = wavelength_scale * x[..., 1] + wavelength_origin``.
+        The defaults, 0 and 1, are for inputs in physical units.
+        ``Lightcurve.set_model`` and ``Lightcurve.fit`` set them from the
+        ``xtransform`` of the light curve (0 and 1 without one), so give it
+        physical wavelengths and an ``xtransform`` instead of setting them by
+        hand. Use a separate instance for each light curve: a shared one takes
+        the values of the last. A warning is issued when other values are
+        overwritten, but not when they were 0 and 1, so sharing with a light
+        curve without a transform goes unnoticed. After loading a ``state_dict``
+        from another light curve, call ``set_model(lc.model)`` or ``fit`` before
+        predicting or plotting.
+
+    Raises
+    ------
+    ValueError
+        On evaluation, if a physical wavelength is not positive: the power law
+        diverges or is undefined there.
 
     Notes
     -----
@@ -81,16 +118,26 @@ class PowerLawMean(gpt.means.Mean):
         self.register_parameter(
             "exponent", t.nn.Parameter(t.full((*batch_shape, 1), -2.0))
         )
+        self._register_wavelength_coordinate()
 
     def forward(self, x):
-        wavelength = x[..., 1]  # second column is wavelength
+        wavelength = self._physical_wavelength(x)[..., 1]
+        if (wavelength <= 0).any():
+            raise ValueError(
+                "PowerLawMean needs positive physical wavelengths, but the "
+                f"smallest one is {wavelength.min().item():.4g}. Give a "
+                "Lightcurve wavelengths in physical units, not normalised ones, "
+                "and an xtransform if they need scaling. Only a model used "
+                "without a Lightcurve takes its own wavelength_origin and "
+                "wavelength_scale."
+            )
         return (
             self.offset.squeeze(-1)
             + self.weight.squeeze(-1) * wavelength.pow(self.exponent.squeeze(-1))
         )
 
 
-class DustMean(gpt.means.Mean):
+class DustMean(_PhysicalWavelength, gpt.means.Mean):
     """Mean function with dust-extinction wavelength dependence for 2D GP
     models.
 
@@ -127,17 +174,24 @@ class DustMean(gpt.means.Mean):
         ``exp(log_alpha)``, ensuring it is always positive.  Defaults to
         ``log(1.7)`` ≈ 0.53, corresponding to a typical interstellar
         dust-extinction law.
+    wavelength_origin, wavelength_scale : torch.Tensor
+        Buffers with the affine map from the second input column to physical
+        wavelength, as in :class:`PowerLawMean`: set by
+        ``Lightcurve.set_model`` and ``Lightcurve.fit``, not by hand. Use a
+        separate instance for each light curve; sharing one with a light curve
+        without a transform changes its values without a warning. After loading
+        a ``state_dict`` from another light curve, call ``set_model(lc.model)``
+        or ``fit`` before predicting or plotting.
 
     Notes
     -----
     The wavelength axis is expected to be the second column of the input
-    tensor ``x``.  It should be strictly positive (as is the case for
-    physical wavelengths in microns).  Wavelength values below ``1e-6``
-    (microns) are clamped to ``1e-6`` to avoid numerical overflow in
-    ``λ^(-alpha)``; in practice any physically meaningful wavelength
-    (optical ~0.4 μm or longer) is well above this threshold.  Applying a
-    wavelength transform (e.g. ``MinMax``) before fitting is still
-    recommended to keep wavelength values in a numerically convenient range.
+    tensor ``x``.  Physical wavelengths below ``1e-6`` (microns) are clamped
+    to ``1e-6`` to avoid numerical overflow in ``λ^(-alpha)``; any meaningful
+    wavelength (optical ~0.4 μm or longer) is well above this threshold.  The
+    law is evaluated on physical wavelength whatever the ``xtransform`` of the
+    light curve, so ``tau`` is the optical depth at ``λ = 1`` in the units of
+    the data.
     """
 
     def __init__(self, batch_shape=None):
@@ -158,12 +212,13 @@ class DustMean(gpt.means.Mean):
             "log_alpha",
             t.nn.Parameter(t.full((*batch_shape, 1), _LOG_1_7)),
         )
+        self._register_wavelength_coordinate()
 
     def forward(self, x):
         # Clamp wavelength to avoid overflow in λ^(-alpha): any physical
         # wavelength in microns is far above 1e-6, so this guard is only
         # triggered for pathological inputs.
-        wavelength = x[..., 1].clamp(min=1e-6)
+        wavelength = self._physical_wavelength(x)[..., 1].clamp(min=1e-6)
         amplitude = self.log_amplitude.squeeze(-1).exp()
         tau = self.log_tau.squeeze(-1).exp()
         alpha = self.log_alpha.squeeze(-1).exp()
@@ -1007,6 +1062,26 @@ def _build_time_kernel(
     )
 
 
+class WavelengthLinearKernel(_PhysicalWavelength, LinearKernel):
+    """Linear kernel ``variance * λ * λ'`` evaluated on physical wavelength.
+
+    A :class:`~gpytorch.kernels.LinearKernel` is not invariant under a shift of
+    its input: on a min-max scaled wavelength the prior variance of the bluest
+    band would be zero. The buffers ``wavelength_origin`` and
+    ``wavelength_scale`` map the input back to physical wavelength, as in
+    :class:`PowerLawMean`.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._register_wavelength_coordinate()
+
+    def forward(self, x1, x2, **params):
+        return super().forward(
+            self._physical_wavelength(x1), self._physical_wavelength(x2), **params
+        )
+
+
 def _build_wavelength_kernel(
     wavelength_kernel_type, wavelength_lengthscale, scaling="constant", **kwargs
 ):
@@ -1027,6 +1102,12 @@ def _build_wavelength_kernel(
     wavelength_lengthscale : float
         Initial lengthscale applied to ``base_kernel.lengthscale`` for
         string-constructed kernels.
+    scaling : {'constant', 'linear'}, optional
+        ``'constant'`` (default) gives every wavelength the same variance;
+        ``'linear'`` replaces the ``ScaleKernel`` by a
+        :class:`WavelengthLinearKernel`, so that the standard deviation is
+        proportional to physical wavelength. Ignored when
+        ``wavelength_kernel_type`` is a Kernel instance.
 
     Returns
     -------
@@ -1063,7 +1144,10 @@ def _build_wavelength_kernel(
     if scaling == 'constant':
         k = ScaleKernel(k)
     elif scaling == 'linear':
-        k = LinearKernel() * k
+        # Multiplying by the time kernel flattens nested products, which drops
+        # active_dims set on the product, so each factor needs its own.
+        k.register_buffer("active_dims", t.tensor([1], dtype=t.long))
+        k = WavelengthLinearKernel(active_dims=(1,)) * k
     else:
         raise ValueError(
             f"Unknown scaling type '{scaling}'. "
@@ -1376,6 +1460,9 @@ class AchromaticGPModel(SeparableGPModel):
     num_mixtures : int, optional
         Number of mixture components when ``time_kernel_type='spectral_mixture'``.
         Default 4.
+    mean_module : str or gpytorch.means.Mean, optional
+        Mean function, as for :class:`WavelengthDependentGPModel`, except that
+        ``None`` (default) is a :class:`~gpytorch.means.ConstantMean`.
 
     Notes
     -----
@@ -1420,6 +1507,7 @@ class AchromaticGPModel(SeparableGPModel):
             likelihood,
             time_kernel=time_kernel,
             wavelength_kernel=wl_kernel,
+            mean_module=None if mean_module is None else _build_mean(mean_module),
         )
 
 class CustomLinearConstantMean(Mean):
@@ -1428,6 +1516,14 @@ class CustomLinearConstantMean(Mean):
     This is useful for modelling stars whose mean flux changes with wavelength but not
     time, as most stars do (because they are approximately blackbodies with a fixed
     temperature).
+
+    Notes
+    -----
+    The wavelength is that of the model input. In a ``Lightcurve`` with an
+    ``xtransform``, ``bias`` is therefore the level at the origin of the transformed
+    wavelength (the minimum for ``"minmax"``, the mean for ``"zscore"``), not at
+    ``λ = 0``, and depends on the ``xtransform``. ``wavelength_slope`` in data
+    units does not.
     """
 
     def __init__(self):
@@ -1451,6 +1547,14 @@ class CustomQuadConstantMean(Mean):
     This is useful for modelling stars whose mean flux changes with wavelength but not
     time, as most stars do (because they are approximately blackbodies with a fixed
     temperature).
+
+    Notes
+    -----
+    The wavelength is that of the model input. In a ``Lightcurve`` with an
+    ``xtransform``, ``bias`` and ``weights[0]`` are therefore the level and the slope
+    at the origin of the transformed wavelength (the minimum for ``"minmax"``, the
+    mean for ``"zscore"``), not at ``λ = 0``, and depend on the ``xtransform``.
+    ``weights[1]`` in data units does not.
     """
 
     def __init__(self):
@@ -1471,6 +1575,39 @@ class CustomQuadConstantMean(Mean):
                           dtype=self.weights.dtype)
         x_powers = x_wl.unsqueeze(-1) ** powers
         return self.bias + t.sum(self.weights * x_powers, dim=-1)
+
+
+def _build_mean(mean_module):
+    """Return a mean function given its name, or the instance itself.
+
+    Parameters
+    ----------
+    mean_module : str or gpytorch.means.Mean
+        See :class:`WavelengthDependentGPModel` for the accepted names.
+
+    Returns
+    -------
+    gpytorch.means.Mean
+    """
+    if isinstance(mean_module, Mean):
+        return mean_module
+    if mean_module in ("quad", "quadratic", "quad_constant"):
+        return CustomQuadConstantMean()
+    if mean_module in ("linear", "linear_mean"):
+        return CustomLinearConstantMean()
+    if mean_module in ("constant", "constant_mean"):
+        return ConstantMean()
+    if mean_module in ("dust", "dust_mean"):
+        return DustMean()
+    if mean_module in ("power_law", "power_law_mean"):
+        return PowerLawMean()
+    raise ValueError(
+        f"Unsupported mean_module value {mean_module!r}. "
+        "Expected one of: 'quad'/'quadratic'/'quad_constant', "
+        "'linear'/'linear_mean', 'constant'/'constant_mean', "
+        "'dust'/'dust_mean', 'power_law'/'power_law_mean', "
+        "or a gpytorch.means.Mean instance."
+    )
 
 
 class WavelengthDependentGPModel(SeparableGPModel):
@@ -1540,6 +1677,10 @@ class WavelengthDependentGPModel(SeparableGPModel):
           wavelength dependence.
 
         Alternatively, supply any :class:`gpytorch.means.Mean` instance directly.
+    wavelength_scaling : {'constant', 'linear'}, optional
+        Wavelength dependence of the variability amplitude: the same in every
+        band (default), or proportional to physical wavelength
+        (:class:`WavelengthLinearKernel`).
 
     Notes
     -----
@@ -1585,30 +1726,7 @@ class WavelengthDependentGPModel(SeparableGPModel):
             wl_span = float(train_x[:, 1].max() - train_x[:, 1].min())
             wavelength_lengthscale = max(wl_span / 2.0, 1.0)
 
-        if mean_module is None or mean_module in ('quad', 'quadratic', 'quad_constant'):
-            mean_module = CustomQuadConstantMean()
-        elif mean_module in ('linear', 'linear_mean'):
-            mean_module = CustomLinearConstantMean()
-            # mean_module = LinearMean(input_size=2)
-        elif mean_module in ('constant', 'constant_mean'):
-            mean_module = ConstantMean()
-        elif mean_module in ('dust', 'dust_mean'):
-            mean_module = DustMean()
-        elif mean_module in ('power_law', 'power_law_mean'):
-            mean_module = PowerLawMean()
-        elif isinstance(mean_module, Mean):
-            mean_module = mean_module
-        else:
-            accepted = (
-                "'quad'/'quadratic'/'quad_constant', 'linear'/'linear_mean', "
-                "'constant'/'constant_mean', 'dust'/'dust_mean', "
-                "'power_law'/'power_law_mean', or a gpytorch.means.Mean instance"
-            )
-            raise ValueError(
-                f"Unsupported mean_module value {mean_module!r}. "
-                f"Expected one of: {accepted}."
-            )
-
+        mean_module = _build_mean("quad" if mean_module is None else mean_module)
 
         time_kernel = _build_time_kernel(
             time_kernel_type, period, num_mixtures, add_flicker=add_flicker

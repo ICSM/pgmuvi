@@ -32,6 +32,7 @@ import matplotlib.pyplot as plt
 from .trainers import train
 from .initialization import _to_numpy, seed_wavelength_frequency
 from .transforms import (
+    configure_wavelength_coordinate,
     inverse_values,
     inverse_y_parameter,
     prediction_in_data_units,
@@ -3028,6 +3029,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             )
         else:
             raise ValueError("Insert a valid model")
+        configure_wavelength_coordinate(
+            self.model, self.xtransform, self._xdata_transformed
+        )
 
         # now we've got a model set up, we're going to make some handy lookups
         # for the parameters and modules that we'll need to access later
@@ -4141,6 +4145,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             parameter, it will be ignored.
         **kwargs : dict, optional
             Any other keyword arguments to be passed to the initialize.
+
+        Notes
+        -----
+        Parameters of the mean function are given in data units, but with an
+        ``xtransform`` the ``bias`` of a linear or quadratic mean is the level at
+        the origin of the transformed ``x`` (the minimum for ``"minmax"``, the mean
+        for ``"zscore"``), not at ``x = 0``. The linear coefficient of the quadratic
+        mean is likewise the slope at that origin. Both depend on the
+        ``xtransform``; the slopes of a linear mean and the highest-order
+        coefficient of the quadratic mean do not. :meth:`get_parameters` returns
+        the values that were set, up to rounding.
         """
 
         if hypers is None:
@@ -4177,11 +4192,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 # the mean function and noise are not defined in fourier
                 # space, so we can just apply the transform directly
                 # (the noise is a variance, so only the squared scale applies)
-                if self.ytransform is not None:
+                # A slope of the mean also has units of 1/x.
+                if self.ytransform is not None or self.xtransform is not None:
                     if debug:
                         print(f"Applying y-transform to {key}")
+                    par = self._model_pars.get(key)
                     hypers[key] = transform_y_parameter(
-                        key, hypers[key], self.ytransform
+                        key,
+                        hypers[key],
+                        self.ytransform,
+                        xtransform=self.xtransform,
+                        shape=None if par is None else par["param"].shape,
                     )
         if debug:
             print("hypers after transform:")
@@ -6186,6 +6207,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 variance=variance,
                 **kwargs,
             )
+        configure_wavelength_coordinate(
+            self.model, self.xtransform, self._xdata_transformed
+        )
 
         # Validate 2D setup if we have 2D data
         if self.ndim > 1:
@@ -9491,6 +9515,17 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             A dictionary of the parameters of the model, with the keys
             being the names of the parameters and the values being the values
             of the parameters.
+
+        Notes
+        -----
+        Parameters of the mean function are returned in data units, but with an
+        ``xtransform`` the ``bias`` of a linear or quadratic mean is the level at
+        the origin of the transformed ``x`` (the minimum for ``"minmax"``, the mean
+        for ``"zscore"``), not at ``x = 0``. The linear coefficient of the quadratic
+        mean is likewise the slope at that origin. Both depend on the
+        ``xtransform``; the slopes of a linear mean and the highest-order
+        coefficient of the quadratic mean do not. The values can be
+        passed back to :meth:`set_hypers`.
         """
         pars = {}
         pars_to_transform = {
@@ -9519,9 +9554,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 elif (
                     any(p in pn for p in pars_to_transform["y"])
                     and transform
-                    and self.ytransform is not None
                 ):
-                    d = inverse_y_parameter(pn, tmp.data, self.ytransform)
+                    d = inverse_y_parameter(
+                        pn, tmp.data, self.ytransform, self.xtransform
+                    )
                 else:
                     d = tmp.data
                 pars[pn] = d
@@ -9537,9 +9573,10 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                 elif (
                     any(p in param_name for p in pars_to_transform["y"])
                     and transform
-                    and self.ytransform is not None
                 ):
-                    d = inverse_y_parameter(param_name, param.data, self.ytransform)
+                    d = inverse_y_parameter(
+                        param_name, param.data, self.ytransform, self.xtransform
+                    )
                 else:
                     d = param.data
                 pars[param_name] = d
