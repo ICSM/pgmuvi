@@ -6254,11 +6254,14 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                     min=float(_constraint.lower_bound),
                     max=float(_constraint.upper_bound),
                 )
-            # The wavelength column is a placeholder: keep it off the bounds,
-            # where it would have no gradient.
-            _init_freqs_2d = seed_wavelength_frequency(
-                _init_freqs_2d, _constraint, self.xtransform
-            )
+            else:
+                # The wavelength column is a placeholder: keep it off the
+                # bounds, where it would have no gradient. Without a transform
+                # the seed is left as it was until the bounds are per column
+                # (roadmap 1.7).
+                _init_freqs_2d = seed_wavelength_frequency(
+                    _init_freqs_2d, _constraint, self.xtransform
+                )
             _hypers_to_set["covar_module.mixture_means"] = _init_freqs_2d
         if guess is not None:
             _hypers_to_set.update(guess)

@@ -10,7 +10,7 @@ from astropy.table import Table
 from gpytorch.constraints import Interval, Positive
 
 from pgmuvi import transforms
-from pgmuvi.initialization import interior_frequency
+from pgmuvi.initialization import interior_frequency, seed_wavelength_frequency
 from pgmuvi.lightcurve import (
     Lightcurve,
     MinMax,
@@ -347,6 +347,44 @@ def test_best_band_wavelength_seed_is_trainable(wavelengths, name, dtype):
     assert torch.isfinite(seeds[0]).all()
     assert torch.isfinite(raw).all()
     assert (raw[..., 1] - seeds[0][..., 1]).abs().item() > 1e-3
+
+
+@pytest.mark.parametrize("transformer", TRANSFORMERS)
+def test_wavelength_seed_inside_the_bounds_is_left_alone(transformer):
+    """Frequencies scale with the transform; they are not shifted by it."""
+    gen = torch.Generator().manual_seed(3)
+    x = torch.rand(50, 2, dtype=torch.float64, generator=gen) * 40 + 1000
+    xtransform = transformer()
+    xtransform.transform(x)
+    freqs = torch.tensor([[0.05, 0.3], [0.2, 0.3]], dtype=torch.float64)
+    in_model_units = 1 / xtransform.transform(1 / freqs, shift=False)
+    wide = Interval(in_model_units[0, 1].item() / 8, in_model_units[0, 1].item() * 8)
+    torch.testing.assert_close(
+        seed_wavelength_frequency(freqs, wide, xtransform), freqs
+    )
+    above = Interval(in_model_units[0, 1].item() * 3, in_model_units[0, 1].item() * 99)
+    out = seed_wavelength_frequency(freqs, above, xtransform)
+    torch.testing.assert_close(out[:, 0], freqs[:, 0], rtol=0, atol=0)
+    torch.testing.assert_close(out[:, 1], 6 * freqs[:, 1])
+
+
+def test_best_band_seed_without_a_transform_is_only_clamped(monkeypatch):
+    """Without an xtransform the seed stays as it was (per-column bounds: 1.7)."""
+    calls = []
+    monkeypatch.setattr(
+        "pgmuvi.lightcurve.seed_wavelength_frequency",
+        lambda *args, **kwargs: calls.append(args) or args[0],
+    )
+    for name in (None, "minmax"):
+        lc = make_2d(xtransform=name)
+        lc.fit(
+            model="2D",
+            num_mixtures=1,
+            training_iter=2,
+            miniter=2,
+            use_best_band_init=True,
+        )
+    assert len(calls) == 1 and calls[0][2] is not None
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

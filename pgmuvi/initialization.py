@@ -350,7 +350,9 @@ def interior_frequency(freq, lower, upper):
     respect to the raw parameter goes as the distance to the nearest bound; an
     octave keeps that distance comparable to the frequency itself, whatever the
     width of the interval. Intervals narrower than two octaves have no such
-    point; their midpoint in log frequency is returned.
+    point; their midpoint in log frequency is returned. The octave is a rule of
+    thumb, and a frequency that was inside the interval but within an octave of
+    a bound is moved as well.
 
     Parameters
     ----------
