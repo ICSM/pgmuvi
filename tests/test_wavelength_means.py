@@ -222,9 +222,13 @@ def test_rebound_instance_is_configured_for_the_filtered_bands():
     lc.xtransform = MinMax()
     lc.xdata, lc.ydata, lc.yerr = x[keep], y[keep], yerr[keep]
     lc.model = None
-    with pytest.warns(UserWarning, match="wavelength_origin") as record:
+    # Not pytest.warns: it re-emits the unrelated warnings of the fit on exit,
+    # and on Python 3.15 a NumPy DeprecationWarning then fails the test.
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
         lc.fit(training_iter=1)
-    assert __file__ in [w.filename for w in record]
+    ours = [w for w in record if "wavelength_origin" in str(w.message)]
+    assert [(w.category, w.filename) for w in ours] == [(UserWarning, __file__)]
     assert lc.model is model
     mean = model.mean_module
     assert mean.wavelength_origin.item() == pytest.approx(0.8)
