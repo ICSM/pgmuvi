@@ -61,12 +61,13 @@ def resolve_transform_kwargs(kwargs: dict, stacklevel: int = 4) -> dict:
     dict
         A new dictionary.
     """
-    return {
-        key: resolve_transform_name(value, stacklevel)
-        if key in ("xtransform", "ytransform") and isinstance(value, str)
-        else value
-        for key, value in kwargs.items()
-    }
+    # A loop, not a comprehension: before Python 3.12 a comprehension has its own
+    # frame, which would shift the stacklevel of the warning by one.
+    resolved = dict(kwargs)
+    for key in ("xtransform", "ytransform"):
+        if isinstance(resolved.get(key), str):
+            resolved[key] = resolve_transform_name(resolved[key], stacklevel)
+    return resolved
 
 
 def _scale_like(values: torch.Tensor, transform: Any) -> torch.Tensor:
