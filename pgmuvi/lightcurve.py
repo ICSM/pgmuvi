@@ -30,11 +30,12 @@ from .gps import (
 )
 import matplotlib.pyplot as plt
 from .trainers import train
-from .initialization import _to_numpy
+from .initialization import _to_numpy, seed_wavelength_frequency
 from .transforms import (
     inverse_values,
     inverse_y_parameter,
     prediction_in_data_units,
+    resolve_transform_kwargs,
     resolve_transform_name,
     transform_uncertainty,
     transform_variance,
@@ -853,6 +854,7 @@ class InputHelpers:
         y = _to_float_tensor(clean[ycol])
         yerr = _to_float_tensor(clean[yerrcol]) if yerrcol else None
 
+        kwargs = resolve_transform_kwargs(kwargs)
         return cls(xdata=x, ydata=y, yerr=yerr, **kwargs)
 
 
@@ -2383,6 +2385,7 @@ class Lightcurve(InputHelpers, gpytorch.Module):
                         col_data[_valid_np].astype(str), dtype=np.str_
                     )
 
+        kwargs = resolve_transform_kwargs(kwargs)
         return cls(x, y, yerr, **kwargs)
 
     @property
@@ -2826,12 +2829,13 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             to produce noise *variances* before being passed to the likelihood.
 
             If ``True``, the stored uncertainties are assumed to already be
-            variances and are passed through unchanged as the noise tensor.
+            variances. They are not squared; with a ``ytransform`` they are
+            divided by the square of its scale.
         """
 
         # Prepare the noise tensor: gpytorch likelihoods expect variances.
         # By default (variance=False) we square the stored errors; if the
-        # caller has already supplied variances, we use them as-is.
+        # caller has already supplied variances, we only convert their units.
         _has_noise = hasattr(self, "_yerr_transformed")
         if _has_noise:
             noise = (
@@ -5286,7 +5290,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         Returns
         -------
         Lightcurve
-            New instance containing only wavelengths that pass sampling checks
+            New instance containing only wavelengths that pass sampling checks.
+            The child shares the transform instances of the original, so
+            ``.to()`` or ``.float()`` on the child also converts them.
 
         Raises
         ------
@@ -5488,7 +5494,9 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         Returns
         -------
         lightcurve : Lightcurve
-            New instance containing only wavelengths that pass variability tests
+            New instance containing only wavelengths that pass variability tests.
+            The child shares the transform instances of the original, so
+            ``.to()`` or ``.float()`` on the child also converts them.
         None
             If no bands pass variability tests
 
@@ -6238,32 +6246,19 @@ class Lightcurve(InputHelpers, gpytorch.Module):
             # frequency (1/wavelength_span) may fall below the
             # temporal-based lower bound, causing a RuntimeError.
             # Clamp to the constraint bounds only when xtransform is None
-            # (i.e. raw and transformed spaces are identical).  When an
-            # xtransform is active, _init_freqs_2d is still in raw units
-            # but the constraint bounds are in transformed space; clamping
-            # in the wrong space could create new out-of-bounds values
-            # after set_hypers() applies the transform, so we skip
-            # clamping and let set_hypers() handle the transform instead.
+            # (i.e. raw and transformed spaces are identical); the bounds are
+            # in transformed space.
+            _constraint = self.model.covar_module.raw_mixture_means_constraint
             if self.xtransform is None:
-                _mixture_means_constraint = getattr(
-                    self.model.covar_module,
-                    "raw_mixture_means_constraint",
-                    None,
+                _init_freqs_2d = _init_freqs_2d.clamp(
+                    min=float(_constraint.lower_bound),
+                    max=float(_constraint.upper_bound),
                 )
-                if _mixture_means_constraint is not None and hasattr(
-                    _mixture_means_constraint, "lower_bound"
-                ):
-                    _clamp_lower = float(
-                        _mixture_means_constraint.lower_bound
-                    )
-                    _clamp_upper = (
-                        float(_mixture_means_constraint.upper_bound)
-                        if hasattr(_mixture_means_constraint, "upper_bound")
-                        else float("inf")
-                    )
-                    _init_freqs_2d = _init_freqs_2d.clamp(
-                        min=_clamp_lower, max=_clamp_upper
-                    )
+            # The wavelength column is a placeholder: keep it off the bounds,
+            # where it would have no gradient.
+            _init_freqs_2d = seed_wavelength_frequency(
+                _init_freqs_2d, _constraint, self.xtransform
+            )
             _hypers_to_set["covar_module.mixture_means"] = _init_freqs_2d
         if guess is not None:
             _hypers_to_set.update(guess)
@@ -11265,4 +11260,5 @@ class Lightcurve(InputHelpers, gpytorch.Module):
         )
         new_band = np.concatenate(final_band_parts, axis=0)
 
+        kwargs = resolve_transform_kwargs(kwargs)
         return cls(new_x, new_y, yerr=new_yerr, band=new_band, **kwargs)

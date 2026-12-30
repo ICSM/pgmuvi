@@ -340,3 +340,61 @@ def _fallback_separable_init(train_x, train_y):
         "periods_per_band": [],
         "outputscale": float(np.std(y_np)) if np.std(y_np) > 0 else 1.0,
     }
+
+
+def interior_frequency(freq, lower, upper):
+    """Clip a frequency to at least one octave inside an interval.
+
+    A value on a bound maps to an infinite raw parameter with zero gradient, so
+    it never trains. For the interval and softplus constraints the gradient with
+    respect to the raw parameter goes as the distance to the nearest bound; an
+    octave keeps that distance comparable to the frequency itself, whatever the
+    width of the interval. Intervals narrower than two octaves have no such
+    point; their midpoint in log frequency is returned.
+
+    Parameters
+    ----------
+    freq : torch.Tensor
+        Frequencies, in the same units as the bounds.
+    lower, upper : float
+        Bounds; ``upper`` may be infinite.
+
+    Returns
+    -------
+    torch.Tensor
+        Frequencies between ``2 * lower`` and ``upper / 2``.
+    """
+    if upper < 4 * lower:
+        return torch.full_like(freq, (lower * upper) ** 0.5)
+    return freq.clamp(min=2 * lower, max=upper / 2)
+
+
+def seed_wavelength_frequency(freqs, constraint, xtransform=None):
+    """Move the wavelength column of 2D mixture means inside its constraint.
+
+    Parameters
+    ----------
+    freqs : torch.Tensor
+        Shape ``(num_mixtures, 2)``: time and wavelength frequencies in data
+        units. The time column is returned unchanged.
+    constraint : gpytorch.constraints.Interval
+        Constraint on the mixture means, in the units of the model.
+    xtransform : Transformer, optional
+        Fitted transform of the ``(time, wavelength)`` data.
+
+    Returns
+    -------
+    torch.Tensor
+        Copy of ``freqs``, in data units, whose wavelength column is inside the
+        constraint once transformed; see :func:`interior_frequency`.
+    """
+    model = freqs
+    if xtransform is not None:
+        model = 1 / xtransform.transform(1 / freqs, shift=False)
+    model = model.clone()
+    model[:, 1] = interior_frequency(
+        model[:, 1], float(constraint.lower_bound), float(constraint.upper_bound)
+    )
+    if xtransform is not None:
+        model = 1 / xtransform.inverse(1 / model, shift=False)
+    return torch.stack([freqs[:, 0], model[:, 1].to(freqs)], dim=1)

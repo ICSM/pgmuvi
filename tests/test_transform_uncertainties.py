@@ -6,10 +6,18 @@ import matplotlib
 import numpy as np
 import pytest
 import torch
+from astropy.table import Table
 from gpytorch.constraints import Interval, Positive
 
 from pgmuvi import transforms
-from pgmuvi.lightcurve import Lightcurve, MinMax, RobustZScore, ZScore
+from pgmuvi.initialization import interior_frequency
+from pgmuvi.lightcurve import (
+    Lightcurve,
+    MinMax,
+    RobustZScore,
+    Transformer,
+    ZScore,
+)
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -112,6 +120,16 @@ def test_uncertainty_never_fits_the_transform(transformer):
     with pytest.raises(RuntimeError, match="not been fitted"):
         transforms.transform_uncertainty(torch.tensor([0.1, 0.2]), tr)
     assert not list(tr.buffers())
+
+
+def test_transform_without_inverse_is_rejected_with_a_reason():
+    class Log(Transformer):
+        def transform(self, data, **kwargs):
+            return torch.log(data)
+
+    y = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64)
+    with pytest.raises(TypeError, match="must be affine"):
+        Lightcurve(y, y, yerr=0.1 * y, ytransform=Log())
 
 
 @pytest.mark.parametrize("transformer", TRANSFORMERS)
@@ -301,6 +319,56 @@ def test_band_extraction_has_no_transforms():
     assert lc.ytransform is None
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("name", ["minmax", "zscore", "robust_zscore"])
+@pytest.mark.parametrize(
+    "wavelengths",
+    [(0.5, 0.6, 0.7), (0.55, 1.25, 2.2), (3.6, 4.5, 8.0), (0.4, 0.9, 1.6, 2.2, 5.0)],
+)
+def test_best_band_wavelength_seed_is_trainable(wavelengths, name, dtype):
+    """On a bound the raw parameter is infinite and the frequency never trains."""
+    t = torch.linspace(0, 100, 40, dtype=dtype).repeat(len(wavelengths))
+    wl = torch.tensor(wavelengths, dtype=dtype).repeat_interleave(40)
+    y = wl * torch.sin(2 * np.pi * t / PERIOD) + SIGMA * torch.randn_like(t)
+    x = torch.stack([t, wl], dim=1)
+    lc = Lightcurve(x, y, yerr=torch.full_like(y, SIGMA), xtransform=name)
+    seeds = []
+    set_hypers = lc.set_hypers
+
+    def record(hypers):
+        set_hypers(hypers)
+        seeds.append(lc.model.covar_module.raw_mixture_means.detach().clone())
+
+    lc.set_hypers = record
+    lc.fit(
+        model="2D", num_mixtures=1, training_iter=5, miniter=5, use_best_band_init=True
+    )
+    raw = lc.model.covar_module.raw_mixture_means.detach()
+    assert torch.isfinite(seeds[0]).all()
+    assert torch.isfinite(raw).all()
+    assert (raw[..., 1] - seeds[0][..., 1]).abs().item() > 1e-3
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    ("lower", "upper", "freq", "expected"),
+    [
+        (1.0, 1e6, 1.0, 2.0),  # on the lower bound
+        (1.0, 1e6, 1e-3, 2.0),  # below it
+        (1.0, 1e6, 30.0, 30.0),  # inside: unchanged
+        (1.0, 1e6, 1e7, 5e5),  # above the upper bound
+        (1.0, 2.25, 1.0, 1.5),  # narrow interval: middle in log frequency
+        (0.0, np.inf, 0.3, 0.3),
+    ],
+)
+def test_interior_frequency(lower, upper, freq, expected, dtype):
+    out = interior_frequency(torch.tensor([freq], dtype=dtype), lower, upper)
+    assert out.dtype == dtype
+    assert out.item() == pytest.approx(expected, rel=1e-6)
+    raw = Interval(lower, upper).inverse_transform(out) if upper < np.inf else out
+    assert torch.isfinite(raw).all()
+
+
 # --- transform names --------------------------------------------------------
 
 
@@ -319,3 +387,22 @@ def test_robust_score_is_deprecated_at_the_callers_line(axis):
         lc = Lightcurve(x, x**2, **{axis: "robust_score"})
     assert isinstance(getattr(lc, axis), RobustZScore)
     assert record[0].filename == __file__
+
+
+@pytest.mark.parametrize("loader", ["from_csv", "from_table", "concat"])
+def test_robust_score_warning_through_the_loaders(loader, tmp_path):
+    kwargs = {"ytransform": "robust_score"}
+    table = Table({"x": np.arange(5.0), "y": np.arange(5.0) ** 2})
+    path = tmp_path / "lc.csv"
+    table.write(path, format="ascii.csv")
+    with pytest.warns(DeprecationWarning, match="robust_zscore") as record:
+        if loader == "from_csv":
+            lc = Lightcurve.from_csv(path, xcol="x", ycol="y", **kwargs)
+        elif loader == "from_table":
+            lc = Lightcurve.from_table(table, xcol="x", ycol="y", **kwargs)
+        else:
+            parts = [make_2d().select_bands([b]) for b in ("a", "b")]
+            lc = Lightcurve.concat(parts, **kwargs)
+    assert isinstance(lc.ytransform, RobustZScore)
+    ours = [w for w in record if "robust_zscore" in str(w.message)]
+    assert [w.filename for w in ours] == [__file__]

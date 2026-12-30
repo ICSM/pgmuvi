@@ -42,6 +42,33 @@ def resolve_transform_name(name: str, stacklevel: int = 3) -> str:
     return new_name
 
 
+def resolve_transform_kwargs(kwargs: dict, stacklevel: int = 4) -> dict:
+    """Return ``kwargs`` with deprecated transform names replaced.
+
+    For the loaders that pass their keyword arguments on to the ``Lightcurve``
+    constructor, so that the warning lands on the caller of the loader.
+
+    Parameters
+    ----------
+    kwargs : dict
+        Keyword arguments; ``xtransform`` and ``ytransform`` are looked at if
+        they are strings.
+    stacklevel : int, default 4
+        Passed to :func:`warnings.warn`; 4 is the caller of the calling function.
+
+    Returns
+    -------
+    dict
+        A new dictionary.
+    """
+    return {
+        key: resolve_transform_name(value, stacklevel)
+        if key in ("xtransform", "ytransform") and isinstance(value, str)
+        else value
+        for key, value in kwargs.items()
+    }
+
+
 def _scale_like(values: torch.Tensor, transform: Any) -> torch.Tensor:
     """Return the size of one transformed unit in data units, shaped as ``values``.
 
@@ -54,6 +81,11 @@ def _scale_like(values: torch.Tensor, transform: Any) -> torch.Tensor:
         raise RuntimeError(
             f"{type(transform).__name__} has not been fitted. Set the data it "
             "applies to before the uncertainties."
+        ) from err
+    except NotImplementedError as err:
+        raise TypeError(
+            f"{type(transform).__name__} cannot transform uncertainties: "
+            "ytransform must be affine and implement inverse(data, shift=False)."
         ) from err
     return scale.abs()
 
@@ -77,6 +109,8 @@ def transform_uncertainty(sigma: torch.Tensor, transform: Any = None) -> torch.T
     ------
     RuntimeError
         If the transform has not been fitted.
+    TypeError
+        If the transform does not implement ``inverse``.
     """
     if transform is None:
         return sigma
