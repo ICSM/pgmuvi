@@ -20,5 +20,6 @@ Subpackages
     pgmuvi.kernels
     pgmuvi.initialization
     pgmuvi.synthetic
+    pgmuvi.transforms
     pgmuvi.preprocess
     pgmuvi.multiband_ls_significance

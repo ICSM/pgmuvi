@@ -173,7 +173,7 @@ provides built-in transformations to rescale the time and flux axes:
      - Rescale to [0, 1] using min and max.
    * - ``'zscore'``
      - Standardise to zero mean, unit variance.
-   * - ``'robust_score'``
+   * - ``'robust_zscore'``
      - Standardise using median and MAD (median absolute deviation; robust to outliers).
 
 Apply a transformation at construction time via the ``xtransform`` and ``ytransform``
@@ -186,7 +186,10 @@ keyword arguments::
     )
 
 The GP is trained in the transformed space, but all results and plots are
-automatically inverse-transformed back to the original units.
+automatically inverse-transformed back to the original units.  Uncertainties are
+only rescaled, never shifted, by ``ytransform``.  ``'robust_score'``, the former
+name of ``'robust_zscore'``, still works for one release with a
+``DeprecationWarning``.
 
 .. _working-with-magnitudes:
 
