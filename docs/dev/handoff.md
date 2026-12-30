@@ -4,10 +4,12 @@ Read the Pitfalls at the start of every session. Update Active work when you sta
 
 ## Active work
 
-- **1.5 transforms & uncertainties** — branch `1.5/transform-yerr`, draft PR #284. Done: all six sub-fixes, in `pgmuvi/transforms.py` plus delegation from `Lightcurve`; tests in `tests/test_transform_uncertainties.py`; Betelgeuse before/after for the PR description. Next step: review, then merge. Found, not fixed here: `to_table()` crashes for 2D fits and `plot()` for 1D fits without `yerr`, with or without transforms (1.12); the y shift is also applied to mean parameters that are not a level, such as slopes and exponents (1.6); the scalar mixture-means bound pins or rejects the wavelength column of `use_best_band_init` under `"minmax"`/`"robust_zscore"` (1.7). Do not redo: band extraction to 1D keeps no transforms on purpose (roadmap R12); 1.6 is a separate PR after this one.
+- **1.5 transforms & uncertainties** — branch `1.5/transform-yerr`, draft PR #284. Done: all six sub-fixes, in `pgmuvi/transforms.py` plus delegation from `Lightcurve`; tests in `tests/test_transform_uncertainties.py`; Betelgeuse before/after for the PR description. Review follow-ups done (interior wavelength seed, loader warnings). Next step: maintainer review, then merge. Found, not fixed here: `to_table()` crashes for 2D fits and `plot()` for 1D fits without `yerr`, with or without transforms (1.12); the y shift is also applied to mean parameters that are not a level, such as slopes and exponents (1.6); the mixture-means bound is still one scalar for time and wavelength, the best-band seed is only placed inside it (1.7); `RobustZScore` gives NaN when the MAD of a column is 0, for example two equally sampled bands. Do not redo: band extraction to 1D keeps no transforms on purpose (roadmap R12); 1.6 is a separate PR after this one.
 
 ## Pitfalls
 
+- 2026-12-30 — `download.pytorch.org` is blocked in Claude Code cloud sessions; `pip install torch` from PyPI works (larger CUDA build).
+- 2026-12-30 — Two pytest `-n` runs at once can exhaust the cloud container's memory and kill xdist workers; run one at a time.
 - 2026-11-25 — `pull_request` workflows do not start while a PR conflicts with its base, and a PR chained on another branch loses its base when that branch merges. Retarget to `main` and rebase before expecting CI; no run on a push is the symptom.
 - 2026-11-25 — Applying an exported patch with `git am` strips the `[1.2]`-style subject prefix; use `git am --keep-non-patch`.
 - 2026-11-25 — GraphQL-backed `gh` commands (`gh pr checks`, `gh project ...`) fail from Claude Code cloud sessions. Read checks with `gh api repos/ICSM/pgmuvi/commits/<sha>/check-runs`; board edits are done from a terminal.
