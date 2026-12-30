@@ -86,7 +86,9 @@ class PowerLawMean(_PhysicalWavelength, gpt.means.Mean):
         hand. Use a separate instance for each light curve: a shared one takes
         the values of the last. A warning is issued when other values are
         overwritten, but not when they were 0 and 1, so sharing with a light
-        curve without a transform goes unnoticed.
+        curve without a transform goes unnoticed. After loading a ``state_dict``
+        from another light curve, call ``set_model(lc.model)`` or ``fit`` before
+        predicting or plotting.
 
     Raises
     ------
@@ -177,7 +179,9 @@ class DustMean(_PhysicalWavelength, gpt.means.Mean):
         wavelength, as in :class:`PowerLawMean`: set by
         ``Lightcurve.set_model`` and ``Lightcurve.fit``, not by hand. Use a
         separate instance for each light curve; sharing one with a light curve
-        without a transform changes its values without a warning.
+        without a transform changes its values without a warning. After loading
+        a ``state_dict`` from another light curve, call ``set_model(lc.model)``
+        or ``fit`` before predicting or plotting.
 
     Notes
     -----
