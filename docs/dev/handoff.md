@@ -4,7 +4,7 @@ Read the Pitfalls at the start of every session. Update Active work when you sta
 
 ## Active work
 
-_None at the moment._
+- **1.5 transforms & uncertainties** — branch `1.5/transform-yerr`, draft PR claims the item (opened 2026-12-30). Done: nothing yet beyond the claim. Next step: scout the six sub-fixes (yerr scale-only through the y-transform; `transform_y` uses `xtransform`; `xtransform.min` crash for ZScore/RobustZScore in plotting; `filter_*`/band light curves drop transforms; plots never inverse-transform y; `"robust_score"` typo) against `origin/pr114-correct-transformed-errors-and-training-variance` (#209), then fix with tests and a Betelgeuse before/after. Do not redo: 1.6 (physical-λ means) is a separate PR after this one.
 
 ## Pitfalls
 
